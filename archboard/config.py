@@ -65,6 +65,7 @@ class AppSettings:
     auto_sync_enabled: bool = True
     auto_sync_debounce_sec: int = 5
     default_drive_root_name: str = "ArchBoard"
+    drive_scope_mode: str = "drive_file"  # "drive_file" (Advanced Protection compatible) or "drive_full"
     client_secret_path: str = ""
     last_local_dir: str = ""
     recent_boards: list[dict[str, Any]] = field(default_factory=list)

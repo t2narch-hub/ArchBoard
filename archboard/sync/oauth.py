@@ -1,11 +1,10 @@
-"""Google OAuth2 Desktop Flow manager with user-imported or build-bundled client_secret.json."""
+"""Google OAuth2 Desktop Flow manager supporting Advanced Protection-compatible `drive.file` scope."""
 
 from __future__ import annotations
 
 import json
 import shutil
 from pathlib import Path
-from typing import Any
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -14,8 +13,8 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 from archboard.config import AppSettings, get_app_data_dir
 
 
-# Full Drive scope allows opening/saving boards inside any project folder & Shared with Me
-DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive"]
+SCOPE_DRIVE_FILE = ["https://www.googleapis.com/auth/drive.file"]
+SCOPE_DRIVE_FULL = ["https://www.googleapis.com/auth/drive"]
 
 
 class OAuthConfigurationError(RuntimeError):
@@ -28,6 +27,11 @@ class GoogleOAuthManager:
     def __init__(self, settings: AppSettings) -> None:
         self.settings = settings
         self._creds: Credentials | None = None
+
+    def active_scopes(self) -> list[str]:
+        if self.settings.drive_scope_mode == "drive_full":
+            return list(SCOPE_DRIVE_FULL)
+        return list(SCOPE_DRIVE_FILE)
 
     def client_secret_path(self) -> Path | None:
         return self.settings.resolve_client_secret_path()
@@ -56,7 +60,7 @@ class GoogleOAuthManager:
         if not token_file.is_file():
             return None
         try:
-            creds = Credentials.from_authorized_user_file(str(token_file), DRIVE_SCOPES)
+            creds = Credentials.from_authorized_user_file(str(token_file), self.active_scopes())
             if creds and creds.expired and creds.refresh_token:
                 creds.refresh(Request())
                 self._save_credentials(creds)
@@ -89,11 +93,11 @@ class GoogleOAuthManager:
             raise OAuthConfigurationError(
                 "client_secret.json not found. Please import it in Settings → Google Drive OAuth2."
             )
-        flow = InstalledAppFlow.from_client_secrets_file(str(secret_path), DRIVE_SCOPES)
+        flow = InstalledAppFlow.from_client_secrets_file(str(secret_path), self.active_scopes())
         creds = flow.run_local_server(
             port=0,
             open_browser=True,
-            success_message="ArchBoard đã kết nối Google Drive thành công! Bạn có thể đóng tab này.",
+            success_message="ArchBoard connected to Google Drive! You can close this tab now.",
         )
         self._creds = creds
         self._save_credentials(creds)

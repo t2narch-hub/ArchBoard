@@ -288,6 +288,16 @@ class SettingsDialog(QDialog):
         dlay.setContentsMargins(16, 16, 16, 16)
         dlay.setSpacing(12)
 
+        scope_row = QHBoxLayout()
+        scope_row.addWidget(QLabel("Drive Scope:"))
+        self.scope_combo = MaterialDropdown(pill_style=False, dark_mode=dark)
+        self.scope_combo.setMinimumWidth(340)
+        self.scope_combo.addItem("App Folders Only — drive.file (Recommended, Advanced Protection OK)", "drive_file")
+        self.scope_combo.addItem("Full Drive Access — drive (Requires Advanced Protection OFF)", "drive_full")
+        self.scope_combo.setCurrentIndex(1 if settings.drive_scope_mode == "drive_full" else 0)
+        scope_row.addWidget(self.scope_combo, 1)
+        dlay.addLayout(scope_row)
+
         self.oauth_status_lbl = QLabel()
         self.oauth_status_lbl.setWordWrap(True)
         dlay.addWidget(self.oauth_status_lbl)
@@ -343,13 +353,18 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(self, tr("common.error"), str(exc))
 
     def _save_and_accept(self) -> None:
+        old_scope = self.settings.drive_scope_mode
+        new_scope = str(self.scope_combo.currentData() or "drive_file")
         self.settings.language = str(self.lang_combo.currentData())
         self.settings.theme = str(self.theme_combo.currentData())
         self.settings.default_canvas_bg = str(self.bg_combo.currentData())
         self.settings.auto_sync_enabled = self.autosync_cb.isChecked()
         self.settings.auto_sync_debounce_sec = self.debounce_stepper.value()
         self.settings.default_drive_root_name = self.drive_root_edit.text().strip() or "ArchBoard"
+        self.settings.drive_scope_mode = new_scope
         self.settings.save()
+        if old_scope != new_scope:
+            self.oauth.sign_out()
         self.accept()
 
 
