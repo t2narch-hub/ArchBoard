@@ -1,0 +1,938 @@
+"""QGraphicsItem implementations for all ArchBoard canvas objects."""
+
+from __future__ import annotations
+
+import copy
+import math
+from typing import TYPE_CHECKING, Any
+
+from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QPainter,
+    QPainterPath,
+    QPainterPathStroker,
+    QPen,
+    QPixmap,
+    QPolygonF,
+)
+from PySide6.QtWidgets import (
+    QGraphicsItem,
+    QGraphicsObject,
+    QGraphicsSceneMouseEvent,
+    QInputDialog,
+    QStyleOptionGraphicsItem,
+    QWidget,
+)
+
+from archboard.core.models import BoardItem
+
+if TYPE_CHECKING:
+    from archboard.canvas.scene import BoardScene
+
+
+HANDLE_SIZE = 9.0
+ROTATE_OFFSET = 26.0
+
+
+def build_revcloud_path(rect: QRectF, arc_radius: float = 16.0) -> QPainterPath:
+    """Build an architectural scalloped revision cloud around `rect`."""
+    path = QPainterPath()
+    w = max(rect.width(), 20.0)
+    h = max(rect.height(), 20.0)
+    r = max(8.0, min(arc_radius, min(w, h) * 0.25))
+
+    def _scalloped_edge(p1: QPointF, p2: QPointF, start_new: bool) -> None:
+        dx = p2.x() - p1.x()
+        dy = p2.y() - p1.y()
+        dist = math.hypot(dx, dy)
+        if dist < 1e-3:
+            return
+        count = max(1, int(round(dist / (r * 1.75))))
+        # Outward normal (assuming clockwise rect traversal: top->right->bottom->left)
+        nx = dy / dist
+        ny = -dx / dist
+        bulge = r * 0.65
+        if start_new:
+            path.moveTo(p1)
+        for i in range(count):
+            t0 = i / count
+            t1 = (i + 1) / count
+            tm = (t0 + t1) * 0.5
+            ex = p1.x() + dx * t1
+            ey = p1.y() + dy * t1
+            cx = p1.x() + dx * tm + nx * bulge
+            cy = p1.y() + dy * tm + ny * bulge
+            path.quadTo(QPointF(cx, cy), QPointF(ex, ey))
+
+    tl = rect.topLeft()
+    tr = rect.topRight()
+    br = rect.bottomRight()
+    bl = rect.bottomLeft()
+    _scalloped_edge(tl, tr, True)
+    _scalloped_edge(tr, br, False)
+    _scalloped_edge(br, bl, False)
+    _scalloped_edge(bl, tl, False)
+    path.closeSubpath()
+    return path
+
+
+def build_arrow_head(p1: QPointF, p2: QPointF, size: float = 14.0) -> QPolygonF:
+    angle = math.atan2(p2.y() - p1.y(), p2.x() - p1.x())
+    spread = math.radians(26.0)
+    left = QPointF(p2.x() - size * math.cos(angle - spread), p2.y() - size * math.sin(angle - spread))
+    right = QPointF(p2.x() - size * math.cos(angle + spread), p2.y() - size * math.sin(angle + spread))
+    return QPolygonF([p2, left, right])
+
+
+class BaseBoardGraphicsItem(QGraphicsObject):
+    """Base interactive canvas item with selection, resize, rotate, lock, and undo snapshots."""
+
+    def __init__(self, model: BoardItem, board_scene: "BoardScene") -> None:
+        super().__init__()
+        self.model = model
+        self.board_scene = board_scene
+        self._active_handle: str | None = None
+        self._drag_start_scene: QPointF | None = None
+        self._before_snapshot: BoardItem | None = None
+        self._frame_children_before: list[tuple[str, BoardItem, QPointF]] = []
+        self._crop_mode: bool = False
+
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges, True)
+        self.setAcceptHoverEvents(True)
+        self.sync_from_model()
+
+    @property
+    def item_id(self) -> str:
+        return self.model.id
+
+    def supports_resize(self) -> bool:
+        return self.model.kind not in ("stroke", "connector", "callout")
+
+    def supports_rotate(self) -> bool:
+        return self.model.kind not in ("stroke", "connector", "callout", "frame")
+
+    def supports_crop(self) -> bool:
+        return self.model.kind in ("image", "pdf_page")
+
+    def set_crop_mode(self, enabled: bool) -> None:
+        if not self.supports_crop():
+            enabled = False
+        self._crop_mode = enabled
+        self.update()
+
+    def is_crop_mode(self) -> bool:
+        return self._crop_mode
+
+    def sync_from_model(self) -> None:
+        self.prepareGeometryChange()
+        self.setPos(self.model.x, self.model.y)
+        self.setZValue(self.model.z_index)
+        self.setOpacity(max(0.05, min(1.0, float(self.model.opacity))))
+        self.setTransformOriginPoint(self.model.width * 0.5, self.model.height * 0.5)
+        self.setRotation(self.model.rotation)
+        movable = not self.model.locked
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, movable)
+        self.update()
+
+    def content_rect(self) -> QRectF:
+        return QRectF(0.0, 0.0, max(10.0, self.model.width), max(10.0, self.model.height))
+
+    def boundingRect(self) -> QRectF:
+        r = self.content_rect()
+        margin = max(HANDLE_SIZE + 6.0, ROTATE_OFFSET + HANDLE_SIZE + 4.0)
+        return r.adjusted(-margin, -margin, margin, margin)
+
+    def _handle_rects(self) -> dict[str, QRectF]:
+        r = self.content_rect()
+        hs = HANDLE_SIZE
+        hh = hs * 0.5
+        handles: dict[str, QRectF] = {}
+        if self.supports_resize():
+            pts = {
+                "tl": r.topLeft(),
+                "tm": QPointF(r.center().x(), r.top()),
+                "tr": r.topRight(),
+                "mr": QPointF(r.right(), r.center().y()),
+                "br": r.bottomRight(),
+                "bm": QPointF(r.center().x(), r.bottom()),
+                "bl": r.bottomLeft(),
+                "ml": QPointF(r.left(), r.center().y()),
+            }
+            for k, pt in pts.items():
+                handles[k] = QRectF(pt.x() - hh, pt.y() - hh, hs, hs)
+        if self.supports_rotate() and not self._crop_mode:
+            rot_pt = QPointF(r.center().x(), r.top() - ROTATE_OFFSET)
+            handles["rot"] = QRectF(rot_pt.x() - hh - 1, rot_pt.y() - hh - 1, hs + 2, hs + 2)
+        return handles
+
+    def _hit_handle(self, local_pos: QPointF) -> str | None:
+        if not self.isSelected() or self.model.locked:
+            return None
+        for name, rect in self._handle_rects().items():
+            if rect.adjusted(-4, -4, 4, 4).contains(local_pos):
+                return name
+        return None
+
+    def itemChange(self, change: QGraphicsItem.GraphicsItemChange, value: Any) -> Any:
+        if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
+            pos = self.pos()
+            self.model.x = float(pos.x())
+            self.model.y = float(pos.y())
+            self.board_scene.update_connectors_for(self.item_id)
+        elif change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
+            if not bool(value):
+                self._crop_mode = False
+        return super().itemChange(change, value)
+
+    def hoverMoveEvent(self, event) -> None:
+        h = self._hit_handle(event.pos())
+        if h == "rot":
+            self.setCursor(Qt.CursorShape.CrossCursor)
+        elif h in ("tl", "br"):
+            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        elif h in ("tr", "bl"):
+            self.setCursor(Qt.CursorShape.SizeBDiagCursor)
+        elif h in ("tm", "bm"):
+            self.setCursor(Qt.CursorShape.SizeVerCursor)
+        elif h in ("ml", "mr"):
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+        else:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        super().hoverMoveEvent(event)
+
+    def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            h = self._hit_handle(event.pos())
+            if h is not None:
+                self._active_handle = h
+                self._drag_start_scene = event.scenePos()
+                self._before_snapshot = copy.deepcopy(self.model)
+                event.accept()
+                return
+            if not self.model.locked:
+                self._before_snapshot = copy.deepcopy(self.model)
+                self._drag_start_scene = event.scenePos()
+                if self.model.kind == "frame":
+                    self._capture_frame_children()
+        super().mousePressEvent(event)
+
+    def _capture_frame_children(self) -> None:
+        """Capture items inside this frame so dragging the frame moves them together."""
+        self._frame_children_before = []
+        frect = QRectF(self.model.x, self.model.y, self.model.width, self.model.height)
+        for gid, gitem in self.board_scene.graphics_items.items():
+            if gid == self.item_id or gitem.model.kind == "frame" or gitem.model.locked:
+                continue
+            r = gitem.model.bounding_rect()
+            center = QPointF((r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5)
+            if frect.contains(center):
+                self._frame_children_before.append((gid, copy.deepcopy(gitem.model), gitem.pos()))
+
+    def mouseMoveEvent(self, event: QGraphicsSceneMouseEvent) -> None:
+        if self._active_handle is not None and self._before_snapshot is not None:
+            self._handle_transform_drag(event)
+            event.accept()
+            return
+        prev_pos = self.pos()
+        super().mouseMoveEvent(event)
+        if self.model.kind == "frame" and self._frame_children_before and not self.model.locked:
+            delta = self.pos() - prev_pos
+            if delta.x() != 0.0 or delta.y() != 0.0:
+                for gid, _, _ in self._frame_children_before:
+                    gitem = self.board_scene.graphics_items.get(gid)
+                    if gitem is not None:
+                        gitem.setPos(gitem.pos() + delta)
+
+    def _handle_transform_drag(self, event: QGraphicsSceneMouseEvent) -> None:
+        snap = self._before_snapshot
+        if snap is None:
+            return
+        h = self._active_handle
+
+        if h == "rot":
+            center_scene = self.mapToScene(QPointF(snap.width * 0.5, snap.height * 0.5))
+            vec = event.scenePos() - center_scene
+            ang = math.degrees(math.atan2(vec.y(), vec.x())) + 90.0
+            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                ang = round(ang / 15.0) * 15.0
+            self.model.rotation = ang % 360.0
+            self.sync_from_model()
+            return
+
+        # Resize or Crop in item-local coordinates
+        delta_scene = event.scenePos() - (self._drag_start_scene or event.scenePos())
+        rad = math.radians(-snap.rotation)
+        dx = delta_scene.x() * math.cos(rad) - delta_scene.y() * math.sin(rad)
+        dy = delta_scene.x() * math.sin(rad) + delta_scene.y() * math.cos(rad)
+
+        if self._crop_mode and self.supports_crop():
+            crop = list(snap.data.get("crop", [0.0, 0.0, 1.0, 1.0]))
+            cx, cy, cw, ch = float(crop[0]), float(crop[1]), float(crop[2]), float(crop[3])
+            scale_x = cw / max(snap.width, 1.0)
+            scale_y = ch / max(snap.height, 1.0)
+            new_x, new_y, new_w, new_h = snap.x, snap.y, snap.width, snap.height
+            if "l" in (h or ""):
+                d_norm = max(-cx, min(cw - 0.08, dx * scale_x))
+                cx += d_norm
+                cw -= d_norm
+                shift_px = d_norm / scale_x
+                new_x += shift_px
+                new_w -= shift_px
+            if "r" in (h or ""):
+                d_norm = max(-(cw - 0.08), min(1.0 - (cx + cw), dx * scale_x))
+                cw += d_norm
+                new_w += d_norm / scale_x
+            if "t" in (h or ""):
+                d_norm = max(-cy, min(ch - 0.08, dy * scale_y))
+                cy += d_norm
+                ch -= d_norm
+                shift_px = d_norm / scale_y
+                new_y += shift_px
+                new_h -= shift_px
+            if "b" in (h or ""):
+                d_norm = max(-(ch - 0.08), min(1.0 - (cy + ch), dy * scale_y))
+                ch += d_norm
+                new_h += d_norm / scale_y
+            self.model.x = new_x
+            self.model.y = new_y
+            self.model.width = max(24.0, new_w)
+            self.model.height = max(24.0, new_h)
+            self.model.data["crop"] = [round(cx, 5), round(cy, 5), round(cw, 5), round(ch, 5)]
+            self.sync_from_model()
+            return
+
+        min_size = 24.0
+        new_x, new_y, new_w, new_h = snap.x, snap.y, snap.width, snap.height
+        keep_aspect = (
+            self.model.kind in ("image", "pdf_page")
+            and h in ("tl", "tr", "bl", "br")
+            and not (event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        )
+        aspect = snap.width / max(snap.height, 1.0)
+
+        if "r" in (h or ""):
+            new_w = max(min_size, snap.width + dx)
+        if "b" in (h or ""):
+            new_h = max(min_size, snap.height + dy)
+        if "l" in (h or ""):
+            new_w = max(min_size, snap.width - dx)
+            new_x = snap.x + (snap.width - new_w)
+        if "t" in (h or ""):
+            new_h = max(min_size, snap.height - dy)
+            new_y = snap.y + (snap.height - new_h)
+
+        if keep_aspect:
+            if abs(dx) >= abs(dy):
+                new_h = max(min_size, new_w / aspect)
+                if "t" in (h or ""):
+                    new_y = snap.y + (snap.height - new_h)
+            else:
+                new_w = max(min_size, new_h * aspect)
+                if "l" in (h or ""):
+                    new_x = snap.x + (snap.width - new_w)
+
+        self.model.x = new_x
+        self.model.y = new_y
+        self.model.width = new_w
+        self.model.height = new_h
+        self.sync_from_model()
+        self.board_scene.update_connectors_for(self.item_id)
+
+    def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent) -> None:
+        if self._active_handle is not None and self._before_snapshot is not None:
+            before = self._before_snapshot
+            after = copy.deepcopy(self.model)
+            self._active_handle = None
+            self._before_snapshot = None
+            self._drag_start_scene = None
+            if before.to_dict() != after.to_dict():
+                self.board_scene.push_modify_command([before], [after], "Transform Item")
+            event.accept()
+            return
+
+        super().mouseReleaseEvent(event)
+        if self._before_snapshot is not None:
+            before_list = [self._before_snapshot]
+            after_list = [copy.deepcopy(self.model)]
+            if self.model.kind == "frame" and self._frame_children_before:
+                for gid, child_before, _ in self._frame_children_before:
+                    gitem = self.board_scene.graphics_items.get(gid)
+                    if gitem is not None:
+                        before_list.append(child_before)
+                        after_list.append(copy.deepcopy(gitem.model))
+            self._before_snapshot = None
+            self._drag_start_scene = None
+            self._frame_children_before = []
+            if any(b.to_dict() != a.to_dict() for b, a in zip(before_list, after_list)):
+                self.board_scene.push_modify_command(before_list, after_list, "Move Item")
+
+    def paint_selection_overlay(self, painter: QPainter) -> None:
+        if not self.isSelected():
+            return
+        painter.save()
+        r = self.content_rect()
+        if self._crop_mode:
+            pen = QPen(QColor("#F97316"), 2.0, Qt.PenStyle.DashLine)
+        elif self.model.locked:
+            pen = QPen(QColor("#EF4444"), 1.6, Qt.PenStyle.DotLine)
+        else:
+            pen = QPen(QColor("#2563EB"), 1.6, Qt.PenStyle.SolidLine)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(r)
+
+        if self.model.locked:
+            # Draw compact lock badge top-right
+            badge = QRectF(r.right() - 22, r.top() + 4, 18, 18)
+            painter.setBrush(QBrush(QColor(239, 68, 68, 220)))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(badge, 4, 4)
+            painter.setPen(QColor("#FFFFFF"))
+            painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, "L")
+        else:
+            handles = self._handle_rects()
+            if "rot" in handles:
+                rot_center = handles["rot"].center()
+                line_pen = QPen(QColor("#2563EB"), 1.2)
+                line_pen.setCosmetic(True)
+                painter.setPen(line_pen)
+                painter.drawLine(QPointF(r.center().x(), r.top()), rot_center)
+            for name, hrect in handles.items():
+                painter.setBrush(QBrush(QColor("#FFFFFF")))
+                border = QColor("#F97316") if self._crop_mode else QColor("#2563EB")
+                hpen = QPen(border, 1.5)
+                hpen.setCosmetic(True)
+                painter.setPen(hpen)
+                if name == "rot":
+                    painter.drawEllipse(hrect)
+                else:
+                    painter.drawRoundedRect(hrect, 2, 2)
+        painter.restore()
+
+
+class StrokeGraphicsItem(BaseBoardGraphicsItem):
+    """Smooth freehand stroke supporting Pen, Highlighter, and Pressure-sensitive Pencil."""
+
+    def __init__(self, model: BoardItem, board_scene: "BoardScene") -> None:
+        self._cached_path = QPainterPath()
+        self._cached_rect = QRectF(0, 0, 2, 2)
+        super().__init__(model, board_scene)
+
+    def sync_from_model(self) -> None:
+        self._rebuild_path()
+        super().sync_from_model()
+
+    def _rebuild_path(self) -> None:
+        pts = self.model.data.get("points") or []
+        path = QPainterPath()
+        if len(pts) == 1:
+            path.moveTo(pts[0][0], pts[0][1])
+            path.lineTo(pts[0][0] + 0.1, pts[0][1] + 0.1)
+        elif len(pts) >= 2:
+            path.moveTo(pts[0][0], pts[0][1])
+            for i in range(1, len(pts) - 1):
+                mx = (pts[i][0] + pts[i + 1][0]) * 0.5
+                my = (pts[i][1] + pts[i + 1][1]) * 0.5
+                path.quadTo(pts[i][0], pts[i][1], mx, my)
+            path.lineTo(pts[-1][0], pts[-1][1])
+        self._cached_path = path
+        w = float(self.model.data.get("width", 3.0))
+        pad = w + 6.0
+        self._cached_rect = path.boundingRect().adjusted(-pad, -pad, pad, pad)
+        if self._cached_rect.isEmpty():
+            self._cached_rect = QRectF(-pad, -pad, pad * 2, pad * 2)
+
+    def content_rect(self) -> QRectF:
+        return self._cached_rect
+
+    def shape(self) -> QPainterPath:
+        stroker = QPainterPathStroker()
+        stroker.setWidth(max(12.0, float(self.model.data.get("width", 3.0)) + 8.0))
+        return stroker.createStroke(self._cached_path)
+
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        tool = self.model.data.get("tool", "pen")
+        color = QColor(self.model.data.get("color", "#1E293B"))
+        width = float(self.model.data.get("width", 3.0))
+        pts = self.model.data.get("points") or []
+
+        if tool == "highlighter":
+            color.setAlphaF(min(color.alphaF(), 0.36))
+            pen = QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.drawPath(self._cached_path)
+        elif tool == "pencil" and len(pts) >= 2 and any(abs((p[2] if len(p) > 2 else 1.0) - 1.0) > 0.05 for p in pts):
+            # Variable-width pressure-sensitive rendering
+            for i in range(1, len(pts)):
+                p0 = pts[i - 1]
+                p1 = pts[i]
+                pr = ((p0[2] if len(p0) > 2 else 0.7) + (p1[2] if len(p1) > 2 else 0.7)) * 0.5
+                seg_w = max(0.8, width * (0.35 + 1.15 * pr))
+                seg_color = QColor(color)
+                seg_color.setAlphaF(min(1.0, 0.55 + 0.45 * pr))
+                pen = QPen(seg_color, seg_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(pen)
+                painter.drawLine(QPointF(p0[0], p0[1]), QPointF(p1[0], p1[1]))
+        else:
+            pen = QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.drawPath(self._cached_path)
+
+        painter.restore()
+        self.paint_selection_overlay(painter)
+
+
+class StickyNoteItem(BaseBoardGraphicsItem):
+    """Architectural pastel sticky note with inline double-click editing."""
+
+    def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
+        if self.model.locked:
+            return
+        before = copy.deepcopy(self.model)
+        text, ok = QInputDialog.getMultiLineText(
+            None, "Sticky Note", "Nội dung ghi chú / Note text:", self.model.data.get("text", "")
+        )
+        if ok and text != self.model.data.get("text", ""):
+            self.model.data["text"] = text
+            self.sync_from_model()
+            self.board_scene.push_modify_command([before], [copy.deepcopy(self.model)], "Edit Sticky Note")
+
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = self.content_rect()
+        bg = QColor(self.model.data.get("bg_color", "#FEF08A"))
+        border = QColor(self.model.data.get("border_color", "#CA8A04"))
+        text_color = QColor(self.model.data.get("text_color", "#1E293B"))
+        font_size = int(self.model.data.get("font_size", 14))
+
+        # Subtle drop shadow
+        painter.setBrush(QBrush(QColor(15, 23, 42, 28)))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRoundedRect(r.translated(4, 5), 10, 10)
+
+        # Sticky body
+        painter.setBrush(QBrush(bg))
+        painter.setPen(QPen(border, 1.5))
+        painter.drawRoundedRect(r, 10, 10)
+
+        # Top subtle accent bar
+        bar = QRectF(r.left() + 1, r.top() + 1, r.width() - 2, 10)
+        accent = QColor(border)
+        accent.setAlpha(45)
+        painter.setBrush(QBrush(accent))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRoundedRect(bar, 8, 8)
+
+        # Text
+        painter.setPen(text_color)
+        painter.setFont(QFont("Segoe UI", font_size))
+        text_rect = r.adjusted(14, 18, -14, -12)
+        text = self.model.data.get("text", "")
+        if not text:
+            muted = QColor(text_color)
+            muted.setAlpha(110)
+            painter.setPen(muted)
+            text = "Double-click to edit..."
+        painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, text)
+        painter.restore()
+        self.paint_selection_overlay(painter)
+
+
+class TextBoxItem(BaseBoardGraphicsItem):
+    """Editable rich-style text annotation box."""
+
+    def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
+        if self.model.locked:
+            return
+        before = copy.deepcopy(self.model)
+        text, ok = QInputDialog.getMultiLineText(
+            None, "Text Box", "Nội dung văn bản / Text:", self.model.data.get("text", "")
+        )
+        if ok and text != self.model.data.get("text", ""):
+            self.model.data["text"] = text
+            self.sync_from_model()
+            self.board_scene.push_modify_command([before], [copy.deepcopy(self.model)], "Edit Text")
+
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = self.content_rect()
+        color = QColor(self.model.data.get("color", "#0F172A"))
+        font_size = int(self.model.data.get("font_size", 18))
+        font = QFont("Segoe UI", font_size)
+        font.setBold(bool(self.model.data.get("bold", False)))
+        font.setItalic(bool(self.model.data.get("italic", False)))
+        painter.setFont(font)
+        painter.setPen(color)
+        text = self.model.data.get("text", "Text")
+        painter.drawText(r.adjusted(6, 4, -6, -4), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, text)
+        painter.restore()
+        self.paint_selection_overlay(painter)
+
+
+class ShapeGraphicsItem(BaseBoardGraphicsItem):
+    """Vector geometric shapes: rect, ellipse, line, arrow."""
+
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = self.content_rect()
+        stype = self.model.data.get("shape_type", "rect")
+        stroke_col = QColor(self.model.data.get("stroke_color", "#1E293B"))
+        fill_hex = self.model.data.get("fill_color", "transparent")
+        sw = float(self.model.data.get("stroke_width", 2.5))
+
+        pen = QPen(stroke_col, sw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        if fill_hex and fill_hex != "transparent":
+            painter.setBrush(QBrush(QColor(fill_hex)))
+        else:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
+        if stype == "rect":
+            painter.drawRoundedRect(r, 6, 6)
+        elif stype == "ellipse":
+            painter.drawEllipse(r)
+        elif stype == "line":
+            painter.drawLine(r.topLeft(), r.bottomRight())
+        elif stype == "arrow":
+            p1, p2 = r.topLeft(), r.bottomRight()
+            painter.drawLine(p1, p2)
+            painter.setBrush(QBrush(stroke_col))
+            painter.drawPolygon(build_arrow_head(p1, p2, max(12.0, sw * 4.2)))
+
+        painter.restore()
+        self.paint_selection_overlay(painter)
+
+
+class RevCloudGraphicsItem(BaseBoardGraphicsItem):
+    """Architectural Revision Cloud (scalloped arcs around perimeter)."""
+
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = self.content_rect()
+        stroke_col = QColor(self.model.data.get("stroke_color", "#DC2626"))
+        fill_hex = self.model.data.get("fill_color", "transparent")
+        sw = float(self.model.data.get("stroke_width", 2.5))
+        arc_r = float(self.model.data.get("arc_radius", 16.0))
+
+        path = build_revcloud_path(r, arc_r)
+        painter.setPen(QPen(stroke_col, sw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        if fill_hex and fill_hex != "transparent":
+            painter.setBrush(QBrush(QColor(fill_hex)))
+        else:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
+        painter.restore()
+        self.paint_selection_overlay(painter)
+
+
+class ConnectorGraphicsItem(BaseBoardGraphicsItem):
+    """Smart connector arrow between two items or arbitrary points."""
+
+    def sync_from_model(self) -> None:
+        self.prepareGeometryChange()
+        self.setPos(0.0, 0.0)
+        self.setZValue(self.model.z_index)
+        self.setOpacity(max(0.05, min(1.0, float(self.model.opacity))))
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
+        self.update_endpoints_from_anchors()
+        self.update()
+
+    def update_endpoints_from_anchors(self) -> None:
+        s_id = self.model.data.get("start_item_id", "")
+        e_id = self.model.data.get("end_item_id", "")
+        if s_id:
+            s_model = self.board_scene.document.get_item(s_id)
+            if s_model and not s_model.deleted:
+                r = s_model.bounding_rect()
+                self.model.data["start_pt"] = [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5]
+        if e_id:
+            e_model = self.board_scene.document.get_item(e_id)
+            if e_model and not e_model.deleted:
+                r = e_model.bounding_rect()
+                self.model.data["end_pt"] = [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5]
+        self.prepareGeometryChange()
+        self.update()
+
+    def _pts(self) -> tuple[QPointF, QPointF]:
+        sp = self.model.data.get("start_pt", [self.model.x, self.model.y])
+        ep = self.model.data.get("end_pt", [self.model.x + 150.0, self.model.y + 60.0])
+        return QPointF(sp[0], sp[1]), QPointF(ep[0], ep[1])
+
+    def content_rect(self) -> QRectF:
+        p1, p2 = self._pts()
+        return QRectF(p1, p2).normalized().adjusted(-18, -18, 18, 18)
+
+    def shape(self) -> QPainterPath:
+        p1, p2 = self._pts()
+        path = QPainterPath(p1)
+        path.lineTo(p2)
+        stroker = QPainterPathStroker()
+        stroker.setWidth(16.0)
+        return stroker.createStroke(path)
+
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p1, p2 = self._pts()
+        col = QColor(self.model.data.get("stroke_color", "#2563EB"))
+        sw = float(self.model.data.get("stroke_width", 2.5))
+        painter.setPen(QPen(col, sw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(p1, p2)
+
+        # Start dot & end arrow
+        painter.setBrush(QBrush(col))
+        painter.drawEllipse(p1, 4.0, 4.0)
+        if self.model.data.get("arrow_end", True):
+            painter.drawPolygon(build_arrow_head(p1, p2, max(12.0, sw * 4.5)))
+
+        if self.isSelected():
+            sel_pen = QPen(QColor("#2563EB"), 1.5, Qt.PenStyle.DashLine)
+            sel_pen.setCosmetic(True)
+            painter.setPen(sel_pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawLine(p1, p2)
+        painter.restore()
+
+
+class CalloutGraphicsItem(BaseBoardGraphicsItem):
+    """Architectural leader callout (target dot -> elbow leader -> editable label box)."""
+
+    def sync_from_model(self) -> None:
+        self.prepareGeometryChange()
+        self.setPos(0.0, 0.0)
+        self.setZValue(self.model.z_index)
+        self.setOpacity(max(0.05, min(1.0, float(self.model.opacity))))
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, not self.model.locked)
+        self.update()
+
+    def _geom(self) -> tuple[QPointF, QRectF]:
+        tp = self.model.data.get("target_pt", [self.model.x, self.model.y])
+        bp = self.model.data.get("box_pt", [self.model.x + 120.0, self.model.y - 70.0])
+        bw = float(self.model.data.get("box_w", 190.0))
+        bh = float(self.model.data.get("box_h", 64.0))
+        return QPointF(tp[0], tp[1]), QRectF(bp[0], bp[1], bw, bh)
+
+    def content_rect(self) -> QRectF:
+        tp, box = self._geom()
+        return box.united(QRectF(tp.x() - 10, tp.y() - 10, 20, 20)).adjusted(-6, -6, 6, 6)
+
+    def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
+        if self.model.locked:
+            return
+        before = copy.deepcopy(self.model)
+        text, ok = QInputDialog.getMultiLineText(
+            None, "Callout Note", "Nội dung chỉ dẫn / Callout text:", self.model.data.get("text", "")
+        )
+        if ok and text != self.model.data.get("text", ""):
+            self.model.data["text"] = text
+            self.sync_from_model()
+            self.board_scene.push_modify_command([before], [copy.deepcopy(self.model)], "Edit Callout")
+
+    def itemChange(self, change: QGraphicsItem.GraphicsItemChange, value: Any) -> Any:
+        if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
+            delta = self.pos()
+            if delta.x() != 0.0 or delta.y() != 0.0:
+                tp = self.model.data.get("target_pt", [self.model.x, self.model.y])
+                bp = self.model.data.get("box_pt", [self.model.x + 120.0, self.model.y - 70.0])
+                self.model.data["target_pt"] = [tp[0] + delta.x(), tp[1] + delta.y()]
+                self.model.data["box_pt"] = [bp[0] + delta.x(), bp[1] + delta.y()]
+                self.model.x += delta.x()
+                self.model.y += delta.y()
+                self.setPos(0.0, 0.0)
+                self.prepareGeometryChange()
+                self.update()
+        return QGraphicsObject.itemChange(self, change, value)
+
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        tp, box = self._geom()
+        stroke_col = QColor(self.model.data.get("stroke_color", "#DC2626"))
+        fill_col = QColor(self.model.data.get("fill_color", "#FFFBEB"))
+        text_col = QColor(self.model.data.get("text_color", "#0F172A"))
+        font_size = int(self.model.data.get("font_size", 12))
+
+        # Elbow leader line
+        attach = QPointF(box.left() if tp.x() < box.center().x() else box.right(), box.center().y())
+        elbow = QPointF((tp.x() + attach.x()) * 0.5, attach.y())
+        painter.setPen(QPen(stroke_col, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(tp, elbow)
+        painter.drawLine(elbow, attach)
+
+        # Target dot & arrowhead
+        painter.setBrush(QBrush(stroke_col))
+        painter.drawPolygon(build_arrow_head(elbow, tp, 11.0))
+
+        # Callout box
+        painter.setBrush(QBrush(fill_col))
+        painter.setPen(QPen(stroke_col, 1.8))
+        painter.drawRoundedRect(box, 8, 8)
+
+        painter.setPen(text_col)
+        painter.setFont(QFont("Segoe UI", font_size, QFont.Weight.Medium))
+        painter.drawText(
+            box.adjusted(10, 6, -10, -6),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap,
+            self.model.data.get("text", "Callout"),
+        )
+        painter.restore()
+        self.paint_selection_overlay(painter)
+
+
+class ImageGraphicsItem(BaseBoardGraphicsItem):
+    """High-resolution pinned reference image with non-destructive crop."""
+
+    def __init__(self, model: BoardItem, board_scene: "BoardScene") -> None:
+        self._pixmap: QPixmap | None = None
+        self._loaded_hash: str = ""
+        super().__init__(model, board_scene)
+
+    def _ensure_pixmap(self) -> QPixmap | None:
+        h = self.model.data.get("asset_hash", "")
+        if self._pixmap is not None and self._loaded_hash == h:
+            return self._pixmap
+        path = self.board_scene.asset_store.resolve(h)
+        if path and path.is_file():
+            pm = QPixmap(str(path))
+            if not pm.isNull():
+                self._pixmap = pm
+                self._loaded_hash = h
+                return pm
+        return None
+
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        r = self.content_rect()
+        pm = self._ensure_pixmap()
+        if pm is not None:
+            cx, cy, cw, ch = self.model.data.get("crop", [0.0, 0.0, 1.0, 1.0])
+            src = QRectF(cx * pm.width(), cy * pm.height(), cw * pm.width(), ch * pm.height())
+            painter.drawPixmap(r, pm, src)
+        else:
+            painter.setBrush(QBrush(QColor("#E2E8F0")))
+            painter.setPen(QPen(QColor("#94A3B8"), 1.5, Qt.PenStyle.DashLine))
+            painter.drawRect(r)
+            painter.setPen(QColor("#475569"))
+            painter.drawText(r, Qt.AlignmentFlag.AlignCenter, f"Missing image\n{self.model.data.get('filename', '')}")
+        painter.restore()
+        self.paint_selection_overlay(painter)
+
+
+class PdfPageGraphicsItem(BaseBoardGraphicsItem):
+    """Pinned architectural PDF drawing page with progressive async LOD rendering."""
+
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        r = self.content_rect()
+
+        # Subtle paper shadow & white sheet background
+        painter.setBrush(QBrush(QColor(15, 23, 42, 24)))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRect(r.translated(4, 5))
+        painter.setBrush(QBrush(QColor("#FFFFFF")))
+        painter.setPen(QPen(QColor("#CBD5E1"), 1.0))
+        painter.drawRect(r)
+
+        h = self.model.data.get("asset_hash", "")
+        page_idx = int(self.model.data.get("page_index", 0))
+        pdf_path = self.board_scene.asset_store.resolve(h)
+        if pdf_path and pdf_path.is_file():
+            # Compute screen-effective DPI dynamically from current view zoom
+            lod = option.levelOfDetailFromTransform(painter.worldTransform())
+            page_w_pt = max(1.0, float(self.model.data.get("page_w_pt", r.width())))
+            screen_px_w = r.width() * lod
+            desired_dpi = max(72.0, min(480.0, (screen_px_w / page_w_pt) * 72.0 * 1.25))
+            pm = self.board_scene.pdf_cache.get_best_pixmap(pdf_path, h, page_idx, desired_dpi)
+            if pm is not None:
+                cx, cy, cw, ch = self.model.data.get("crop", [0.0, 0.0, 1.0, 1.0])
+                src = QRectF(cx * pm.width(), cy * pm.height(), cw * pm.width(), ch * pm.height())
+                painter.drawPixmap(r, pm, src)
+        else:
+            painter.setPen(QColor("#64748B"))
+            painter.drawText(
+                r,
+                Qt.AlignmentFlag.AlignCenter,
+                f"PDF Page {page_idx + 1}\n{self.model.data.get('filename', '')}",
+            )
+        painter.restore()
+        self.paint_selection_overlay(painter)
+
+
+class FrameGraphicsItem(BaseBoardGraphicsItem):
+    """Presentation Artboard / Frame that groups regions and exports as individual PDF pages."""
+
+    def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
+        if self.model.locked:
+            return
+        before = copy.deepcopy(self.model)
+        title, ok = QInputDialog.getText(
+            None, "Frame Title", "Tên Frame / Frame Title:", text=self.model.data.get("title", "Frame")
+        )
+        if ok and title.strip():
+            self.model.data["title"] = title.strip()
+            self.sync_from_model()
+            self.board_scene.push_modify_command([before], [copy.deepcopy(self.model)], "Rename Frame")
+
+    def boundingRect(self) -> QRectF:
+        r = super().boundingRect()
+        return r.adjusted(0, -34, 0, 0)
+
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = self.content_rect()
+        bg_hex = self.model.data.get("bg_color", "#FFFFFF")
+        border_hex = self.model.data.get("border_color", "#3B82F6")
+        title = self.model.data.get("title", "Frame")
+
+        # Frame board surface
+        bg = QColor(bg_hex)
+        bg.setAlpha(235)
+        painter.setBrush(QBrush(bg))
+        border_pen = QPen(QColor(border_hex), 2.0, Qt.PenStyle.SolidLine)
+        border_pen.setCosmetic(True)
+        painter.setPen(border_pen)
+        painter.drawRoundedRect(r, 4, 4)
+
+        # Top-left title pill above frame
+        pill_w = max(110.0, min(360.0, len(title) * 9.5 + 32.0))
+        pill = QRectF(r.left(), r.top() - 28.0, pill_w, 24.0)
+        painter.setBrush(QBrush(QColor(border_hex)))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRoundedRect(pill, 6, 6)
+        painter.setPen(QColor("#FFFFFF"))
+        painter.setFont(QFont("Segoe UI", 10, QFont.Weight.DemiBold))
+        painter.drawText(pill.adjusted(8, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, title)
+        painter.restore()
+        self.paint_selection_overlay(painter)
+
+
+def create_graphics_item(model: BoardItem, scene: "BoardScene") -> BaseBoardGraphicsItem:
+    mapping: dict[str, type[BaseBoardGraphicsItem]] = {
+        "stroke": StrokeGraphicsItem,
+        "sticky": StickyNoteItem,
+        "text": TextBoxItem,
+        "shape": ShapeGraphicsItem,
+        "revcloud": RevCloudGraphicsItem,
+        "connector": ConnectorGraphicsItem,
+        "callout": CalloutGraphicsItem,
+        "image": ImageGraphicsItem,
+        "pdf_page": PdfPageGraphicsItem,
+        "frame": FrameGraphicsItem,
+    }
+    cls = mapping.get(model.kind, ShapeGraphicsItem)
+    return cls(model, scene)

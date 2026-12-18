@@ -1,0 +1,942 @@
+"""InfiniteCanvasView with smooth pan/zoom, QTabletEvent pressure ink, erasers, drag-drop, and clipboard."""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+from pathlib import Path
+from typing import Callable
+
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QDragEnterEvent,
+    QDropEvent,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPen,
+    QTabletEvent,
+    QWheelEvent,
+)
+from PySide6.QtWidgets import QApplication, QGraphicsView
+
+from archboard.canvas.items import BaseBoardGraphicsItem, StrokeGraphicsItem
+from archboard.canvas.scene import BoardScene
+from archboard.core.models import (
+    BoardItem,
+    simplify_points,
+    split_stroke_by_eraser,
+)
+from archboard.themes import CANVAS_BACKGROUNDS, STICKY_NOTE_COLORS
+
+
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff"}
+PDF_EXTS = {".pdf"}
+
+
+def snap_angle_point(origin: QPointF, current: QPointF) -> QPointF:
+    """Snap line segment to nearest 15-degree architectural angle when Shift is held."""
+    dx = current.x() - origin.x()
+    dy = current.y() - origin.y()
+    dist = math.hypot(dx, dy)
+    if dist < 1e-3:
+        return current
+    angle = math.atan2(dy, dx)
+    step = math.radians(15.0)
+    snapped = round(angle / step) * step
+    return QPointF(origin.x() + dist * math.cos(snapped), origin.y() + dist * math.sin(snapped))
+
+
+class InfiniteCanvasView(QGraphicsView):
+    """Infinite whiteboard viewport with Microsoft Whiteboard interaction ergonomics."""
+
+    zoom_changed = Signal(float)
+    tool_changed = Signal(str)
+    pdf_files_dropped = Signal(list, QPointF)  # list[Path], scene_pos
+
+    MIN_ZOOM = 0.05
+    MAX_ZOOM = 12.0
+
+    def __init__(self, scene: BoardScene, parent=None) -> None:
+        super().__init__(scene, parent)
+        self.board_scene = scene
+
+        self.setRenderHints(
+            QPainter.RenderHint.Antialiasing
+            | QPainter.RenderHint.SmoothPixmapTransform
+            | QPainter.RenderHint.TextAntialiasing
+        )
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
+        self.setAcceptDrops(True)
+        self.setMouseTracking(True)
+        self.viewport().setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents, False)
+
+        # Tool state
+        self.current_tool: str = "select"
+        self.ink_color: str = "#1E293B"
+        self.ink_width: float = 3.0
+        self.highlighter_color: str = "#FACC15"
+        self.highlighter_width: float = 22.0
+        self.shape_stroke_color: str = "#1E293B"
+        self.shape_fill_color: str = "transparent"
+        self.shape_stroke_width: float = 2.5
+        self.sticky_color_idx: int = 0
+        self.eraser_radius: float = 16.0
+
+        # Interaction runtime state
+        self._space_panning: bool = False
+        self._panning: bool = False
+        self._pan_last_pos: QPoint = QPoint()
+
+        self._active_stroke_model: BoardItem | None = None
+        self._active_stroke_gitem: StrokeGraphicsItem | None = None
+        self._stroke_start_scene: QPointF | None = None
+        self._tablet_active: bool = False
+
+        self._creating_item: BoardItem | None = None
+        self._creating_gitem: BaseBoardGraphicsItem | None = None
+        self._create_start_scene: QPointF | None = None
+        self._connector_start_item_id: str = ""
+
+        self._erased_in_drag: list[str] = []
+
+        # Restore saved viewport center/zoom
+        vp = scene.document.viewport
+        zoom = float(vp.get("zoom", 1.0))
+        if zoom > 0:
+            self.scale(zoom, zoom)
+        self.centerOn(float(vp.get("cx", 0.0)), float(vp.get("cy", 0.0)))
+
+    # ------------------------------------------------------------------
+    # Tool & Zoom API
+    # ------------------------------------------------------------------
+
+    def set_tool(self, tool: str) -> None:
+        self.current_tool = tool
+        if tool == "select":
+            self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
+            self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+        elif tool == "pan":
+            self.setDragMode(QGraphicsView.DragMode.NoDrag)
+            self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
+        else:
+            self.setDragMode(QGraphicsView.DragMode.NoDrag)
+            self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+        self.tool_changed.emit(tool)
+
+    def current_zoom(self) -> float:
+        return float(self.transform().m11())
+
+    def set_zoom(self, target_zoom: float) -> None:
+        target_zoom = max(self.MIN_ZOOM, min(self.MAX_ZOOM, target_zoom))
+        cur = self.current_zoom()
+        if cur <= 0:
+            return
+        factor = target_zoom / cur
+        self.scale(factor, factor)
+        self._save_viewport_to_doc()
+        self.zoom_changed.emit(self.current_zoom())
+
+    def zoom_by(self, factor: float) -> None:
+        self.set_zoom(self.current_zoom() * factor)
+
+    def fit_all(self) -> None:
+        bounds = self.board_scene.document.content_bounds()
+        if bounds is None:
+            self.resetTransform()
+            self.centerOn(0.0, 0.0)
+            self._save_viewport_to_doc()
+            self.zoom_changed.emit(1.0)
+            return
+        pad = 80.0
+        rect = QRectF(
+            bounds[0] - pad,
+            bounds[1] - pad,
+            max(100.0, bounds[2] - bounds[0] + pad * 2),
+            max(100.0, bounds[3] - bounds[1] + pad * 2),
+        )
+        self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+        z = self.current_zoom()
+        if z > 2.0:
+            self.set_zoom(2.0)
+        self._save_viewport_to_doc()
+        self.zoom_changed.emit(self.current_zoom())
+
+    def fit_rect(self, rect: QRectF, padding: float = 48.0) -> None:
+        self.fitInView(rect.adjusted(-padding, -padding, padding, padding), Qt.AspectRatioMode.KeepAspectRatio)
+        self._save_viewport_to_doc()
+        self.zoom_changed.emit(self.current_zoom())
+
+    def visible_scene_rect(self) -> QRectF:
+        return self.mapToScene(self.viewport().rect()).boundingRect()
+
+    def _save_viewport_to_doc(self) -> None:
+        center = self.mapToScene(self.viewport().rect().center())
+        self.board_scene.document.viewport = {
+            "cx": round(center.x(), 2),
+            "cy": round(center.y(), 2),
+            "zoom": round(self.current_zoom(), 4),
+        }
+
+    # ------------------------------------------------------------------
+    # Infinite adaptive background rendering
+    # ------------------------------------------------------------------
+
+    def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
+        preset = CANVAS_BACKGROUNDS.get(
+            self.board_scene.document.background, CANVAS_BACKGROUNDS["dot_grid"]
+        )
+        painter.fillRect(rect, QColor(preset.bg_hex))
+        if preset.pattern == "plain":
+            return
+
+        zoom = max(0.01, self.current_zoom())
+        step = 32.0
+        while step * zoom < 14.0:
+            step *= 2.0
+        while step * zoom > 64.0:
+            step *= 0.5
+
+        left = math.floor(rect.left() / step) * step
+        top = math.floor(rect.top() / step) * step
+        right = rect.right()
+        bottom = rect.bottom()
+
+        painter.save()
+        if preset.pattern == "dots":
+            dot_pen = QPen(QColor(preset.grid_hex), max(1.6, 2.0 / zoom))
+            dot_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(dot_pen)
+            pts: list[QPointF] = []
+            x = left
+            while x <= right:
+                y = top
+                while y <= bottom:
+                    pts.append(QPointF(x, y))
+                    y += step
+                x += step
+            if len(pts) <= 18_000:
+                painter.drawPoints(pts)
+        elif preset.pattern == "grid":
+            minor_pen = QPen(QColor(preset.grid_hex), 1.0)
+            minor_pen.setCosmetic(True)
+            major_pen = QPen(QColor(preset.major_grid_hex), 1.2)
+            major_pen.setCosmetic(True)
+            major_step = step * 5.0
+
+            x = left
+            while x <= right:
+                is_major = abs((x % major_step)) < 0.01 or abs((x % major_step) - major_step) < 0.01
+                painter.setPen(major_pen if is_major else minor_pen)
+                painter.drawLine(QPointF(x, top), QPointF(x, bottom))
+                x += step
+
+            y = top
+            while y <= bottom:
+                is_major = abs((y % major_step)) < 0.01 or abs((y % major_step) - major_step) < 0.01
+                painter.setPen(major_pen if is_major else minor_pen)
+                painter.drawLine(QPointF(left, y), QPointF(right, y))
+                y += step
+        painter.restore()
+
+    # ------------------------------------------------------------------
+    # Wheel Zoom & Keyboard Shortcuts
+    # ------------------------------------------------------------------
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        # Let Ruler handle scroll wheel for rotation when cursor is over the ruler
+        if self.board_scene.ruler.isVisible():
+            scene_pt = self.mapToScene(event.position().toPoint())
+            if self.board_scene.ruler.contains(self.board_scene.ruler.mapFromScene(scene_pt)):
+                super().wheelEvent(event)
+                return
+
+        delta = event.angleDelta().y()
+        if delta == 0:
+            return
+        factor = 1.15 if delta > 0 else (1.0 / 1.15)
+        self.zoom_by(factor)
+        event.accept()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
+            self._space_panning = True
+            self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
+            event.accept()
+            return
+
+        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            self.board_scene.delete_selected()
+            event.accept()
+            return
+
+        if event.key() == Qt.Key.Key_Escape:
+            for it in self.board_scene.selected_board_items():
+                it.set_crop_mode(False)
+            self.board_scene.clearSelection()
+            self.set_tool("select")
+            event.accept()
+            return
+
+        # Single-key tool shortcuts (when no Ctrl/Alt modifier)
+        if not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)):
+            shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            key_map = {
+                Qt.Key.Key_V: "select",
+                Qt.Key.Key_H: "pan",
+                Qt.Key.Key_P: "pen",
+                Qt.Key.Key_M: "highlighter",
+                Qt.Key.Key_B: "pencil",
+                Qt.Key.Key_E: "eraser_partial" if shift else "eraser_stroke",
+                Qt.Key.Key_N: "sticky",
+                Qt.Key.Key_T: "text",
+                Qt.Key.Key_U: "rect",
+                Qt.Key.Key_O: "ellipse",
+                Qt.Key.Key_L: "line",
+                Qt.Key.Key_A: "arrow",
+                Qt.Key.Key_C: "revcloud",
+                Qt.Key.Key_K: "callout",
+                Qt.Key.Key_F: "frame",
+            }
+            if event.key() == Qt.Key.Key_R:
+                self.toggle_ruler()
+                event.accept()
+                return
+            if event.key() in key_map:
+                self.set_tool(key_map[event.key()])
+                event.accept()
+                return
+
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
+            self._space_panning = False
+            self._panning = False
+            self.set_tool(self.current_tool)
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
+
+    def toggle_ruler(self) -> bool:
+        visible = not self.board_scene.ruler.isVisible()
+        if visible:
+            center = self.mapToScene(self.viewport().rect().center())
+            self.board_scene.ruler.setPos(center)
+        self.board_scene.ruler.setVisible(visible)
+        return visible
+
+    # ------------------------------------------------------------------
+    # Stylus / Tablet Event Support (Wacom, Surface Pen)
+    # ------------------------------------------------------------------
+
+    def tabletEvent(self, event: QTabletEvent) -> None:
+        # Handle native stylus eraser end automatically
+        is_stylus_eraser = event.pointerType() == QTabletEvent.PointerType.Eraser
+        effective_tool = "eraser_stroke" if is_stylus_eraser else self.current_tool
+        if effective_tool not in ("pen", "highlighter", "pencil", "eraser_stroke", "eraser_partial"):
+            super().tabletEvent(event)
+            return
+
+        scene_pt = self.mapToScene(event.position().toPoint())
+        pressure = max(0.1, min(1.0, float(event.pressure())))
+        shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+
+        if event.type() == QTabletEvent.Type.TabletPress:
+            self._tablet_active = True
+            if effective_tool.startswith("eraser"):
+                self._apply_eraser_at(scene_pt, partial=(effective_tool == "eraser_partial"))
+            else:
+                self._begin_stroke(scene_pt, pressure, tool=effective_tool)
+            event.accept()
+        elif event.type() == QTabletEvent.Type.TabletMove and self._tablet_active:
+            if effective_tool.startswith("eraser"):
+                self._apply_eraser_at(scene_pt, partial=(effective_tool == "eraser_partial"))
+            else:
+                self._extend_stroke(scene_pt, pressure, shift=shift)
+            event.accept()
+        elif event.type() == QTabletEvent.Type.TabletRelease and self._tablet_active:
+            self._tablet_active = False
+            if not effective_tool.startswith("eraser"):
+                self._finish_stroke()
+            event.accept()
+        else:
+            super().tabletEvent(event)
+
+    # ------------------------------------------------------------------
+    # Mouse Events (Pan, Ink, Eraser, Shapes, Sticky, Text, Frame, Callout)
+    # ------------------------------------------------------------------
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if self._tablet_active:
+            event.accept()
+            return
+
+        # Middle button or Space+Left or Pan tool -> smooth pan
+        if (
+            event.button() == Qt.MouseButton.MiddleButton
+            or (event.button() == Qt.MouseButton.LeftButton and (self._space_panning or self.current_tool == "pan"))
+        ):
+            self._panning = True
+            self._pan_last_pos = event.position().toPoint()
+            self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+
+        if event.button() == Qt.MouseButton.LeftButton and self.current_tool != "select":
+            scene_pt = self.mapToScene(event.position().toPoint())
+            # Allow moving the ruler even while Pen tool is active
+            if self.board_scene.ruler.isVisible():
+                r_local = self.board_scene.ruler.mapFromScene(scene_pt)
+                # Inner body drags ruler; edges snap ink!
+                inner = self.board_scene.ruler.boundingRect().adjusted(0, 12, 0, -12)
+                if inner.contains(r_local):
+                    super().mousePressEvent(event)
+                    return
+
+            if self.current_tool in ("pen", "highlighter", "pencil"):
+                self._begin_stroke(scene_pt, pressure=0.8, tool=self.current_tool)
+                event.accept()
+                return
+
+            if self.current_tool in ("eraser_stroke", "eraser_partial"):
+                self._apply_eraser_at(scene_pt, partial=(self.current_tool == "eraser_partial"))
+                event.accept()
+                return
+
+            if self.current_tool == "sticky":
+                self._create_sticky_at(scene_pt)
+                self.set_tool("select")
+                event.accept()
+                return
+
+            if self.current_tool == "text":
+                self._create_text_at(scene_pt)
+                self.set_tool("select")
+                event.accept()
+                return
+
+            if self.current_tool in ("rect", "ellipse", "line", "arrow", "revcloud", "callout", "frame"):
+                self._begin_drag_item(scene_pt)
+                event.accept()
+                return
+
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._tablet_active:
+            event.accept()
+            return
+
+        if self._panning:
+            pos = event.position().toPoint()
+            delta = pos - self._pan_last_pos
+            self._pan_last_pos = pos
+            hs = self.horizontalScrollBar()
+            vs = self.verticalScrollBar()
+            hs.setValue(hs.value() - delta.x())
+            vs.setValue(vs.value() - delta.y())
+            self._save_viewport_to_doc()
+            event.accept()
+            return
+
+        if self._active_stroke_model is not None:
+            scene_pt = self.mapToScene(event.position().toPoint())
+            shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            self._extend_stroke(scene_pt, pressure=0.8, shift=shift)
+            event.accept()
+            return
+
+        if self.current_tool in ("eraser_stroke", "eraser_partial") and (
+            event.buttons() & Qt.MouseButton.LeftButton
+        ):
+            scene_pt = self.mapToScene(event.position().toPoint())
+            self._apply_eraser_at(scene_pt, partial=(self.current_tool == "eraser_partial"))
+            event.accept()
+            return
+
+        if self._creating_item is not None and self._create_start_scene is not None:
+            scene_pt = self.mapToScene(event.position().toPoint())
+            shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            self._update_drag_item(scene_pt, shift=shift)
+            event.accept()
+            return
+
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if self._tablet_active:
+            event.accept()
+            return
+
+        if self._panning:
+            self._panning = False
+            self.viewport().setCursor(
+                Qt.CursorShape.OpenHandCursor
+                if (self._space_panning or self.current_tool == "pan")
+                else Qt.CursorShape.ArrowCursor
+            )
+            self._save_viewport_to_doc()
+            event.accept()
+            return
+
+        if self._active_stroke_model is not None:
+            self._finish_stroke()
+            event.accept()
+            return
+
+        if self._creating_item is not None:
+            self._finish_drag_item()
+            event.accept()
+            return
+
+        super().mouseReleaseEvent(event)
+
+    # ------------------------------------------------------------------
+    # Stroke Drawing Helpers
+    # ------------------------------------------------------------------
+
+    def _begin_stroke(self, scene_pt: QPointF, pressure: float, tool: str) -> None:
+        snapped = self.board_scene.ruler.snap_scene_point(scene_pt)
+        if snapped is not None:
+            scene_pt = snapped
+        self._stroke_start_scene = scene_pt
+
+        if tool == "highlighter":
+            color = self.highlighter_color
+            width = self.highlighter_width
+        else:
+            color = self.ink_color
+            width = self.ink_width
+
+        model = BoardItem(
+            kind="stroke",
+            x=scene_pt.x(),
+            y=scene_pt.y(),
+            width=1.0,
+            height=1.0,
+            z_index=self.board_scene.document.next_z_index(),
+            data={
+                "tool": tool,
+                "points": [[0.0, 0.0, round(pressure, 3)]],
+                "color": color,
+                "width": width,
+            },
+        )
+        gitem = StrokeGraphicsItem(model, self.board_scene)
+        self.board_scene.addItem(gitem)
+        self._active_stroke_model = model
+        self._active_stroke_gitem = gitem
+
+    def _extend_stroke(self, scene_pt: QPointF, pressure: float, shift: bool) -> None:
+        if self._active_stroke_model is None or self._active_stroke_gitem is None:
+            return
+        snapped = self.board_scene.ruler.snap_scene_point(scene_pt)
+        if snapped is not None:
+            scene_pt = snapped
+        elif shift and self._stroke_start_scene is not None:
+            scene_pt = snap_angle_point(self._stroke_start_scene, scene_pt)
+
+        rel_x = round(scene_pt.x() - self._active_stroke_model.x, 2)
+        rel_y = round(scene_pt.y() - self._active_stroke_model.y, 2)
+        pts = self._active_stroke_model.data["points"]
+
+        if shift and len(pts) >= 1:
+            self._active_stroke_model.data["points"] = [pts[0], [rel_x, rel_y, round(pressure, 3)]]
+        else:
+            last = pts[-1]
+            if math.hypot(rel_x - last[0], rel_y - last[1]) >= 1.2:
+                pts.append([rel_x, rel_y, round(pressure, 3)])
+        self._active_stroke_gitem.sync_from_model()
+
+    def _finish_stroke(self) -> None:
+        model = self._active_stroke_model
+        gitem = self._active_stroke_gitem
+        self._active_stroke_model = None
+        self._active_stroke_gitem = None
+        self._stroke_start_scene = None
+        if model is None or gitem is None:
+            return
+
+        # Remove temporary preview item and commit cleanly via UndoStack
+        self.board_scene.removeItem(gitem)
+        pts = model.data.get("points", [])
+        if len(pts) > 3:
+            model.data["points"] = simplify_points(pts, epsilon=0.65)
+        self.board_scene.push_add_command([model], "Draw Stroke")
+
+    # ------------------------------------------------------------------
+    # Eraser (Stroke & Partial)
+    # ------------------------------------------------------------------
+
+    def _apply_eraser_at(self, scene_pt: QPointF, partial: bool) -> None:
+        r = self.eraser_radius / max(0.25, self.current_zoom())
+        hit_rect = QRectF(scene_pt.x() - r, scene_pt.y() - r, r * 2, r * 2)
+        candidates = [
+            it for it in self.board_scene.items(hit_rect)
+            if isinstance(it, StrokeGraphicsItem) and not it.model.locked
+        ]
+        if not candidates:
+            return
+
+        if not partial:
+            ids = [c.item_id for c in candidates]
+            self.board_scene.push_delete_command(ids, "Erase Stroke")
+            return
+
+        # Partial eraser splits touched strokes cleanly into remaining sub-strokes
+        removed_ids: list[str] = []
+        added_items: list[BoardItem] = []
+        for c in candidates:
+            m = c.model
+            local_x = scene_pt.x() - m.x
+            local_y = scene_pt.y() - m.y
+            segments = split_stroke_by_eraser(m.data.get("points", []), local_x, local_y, r)
+            if segments is None:
+                continue
+            removed_ids.append(m.id)
+            for seg in segments:
+                sub = m.clone(new_uuid=True)
+                sub.data["points"] = seg
+                added_items.append(sub)
+        if removed_ids:
+            self.board_scene.push_replace_command(removed_ids, added_items, "Partial Erase")
+
+    # ------------------------------------------------------------------
+    # Sticky, Text, Shapes, Connectors, RevCloud, Callout, Frame
+    # ------------------------------------------------------------------
+
+    def _create_sticky_at(self, scene_pt: QPointF) -> None:
+        bg, border = STICKY_NOTE_COLORS[self.sticky_color_idx % len(STICKY_NOTE_COLORS)]
+        self.sticky_color_idx += 1
+        item = BoardItem(
+            kind="sticky",
+            x=scene_pt.x() - 105.0,
+            y=scene_pt.y() - 90.0,
+            width=210.0,
+            height=180.0,
+            z_index=self.board_scene.document.next_z_index(),
+            data={
+                "text": "",
+                "bg_color": bg,
+                "border_color": border,
+                "text_color": "#1E293B",
+                "font_size": 14,
+            },
+        )
+        self.board_scene.push_add_command([item], "Add Sticky Note")
+        gi = self.board_scene.graphics_items.get(item.id)
+        if gi:
+            self.board_scene.clearSelection()
+            gi.setSelected(True)
+
+    def _create_text_at(self, scene_pt: QPointF) -> None:
+        preset = CANVAS_BACKGROUNDS.get(self.board_scene.document.background, CANVAS_BACKGROUNDS["dot_grid"])
+        color = "#F8FAFC" if preset.is_dark else "#0F172A"
+        item = BoardItem(
+            kind="text",
+            x=scene_pt.x() - 90.0,
+            y=scene_pt.y() - 24.0,
+            width=240.0,
+            height=56.0,
+            z_index=self.board_scene.document.next_z_index(),
+            data={
+                "text": "Double-click to edit",
+                "color": color,
+                "font_size": 18,
+                "bold": False,
+                "italic": False,
+            },
+        )
+        self.board_scene.push_add_command([item], "Add Text")
+        gi = self.board_scene.graphics_items.get(item.id)
+        if gi:
+            self.board_scene.clearSelection()
+            gi.setSelected(True)
+
+    def _find_anchor_item_at(self, scene_pt: QPointF) -> str:
+        for it in self.board_scene.items(scene_pt):
+            if isinstance(it, BaseBoardGraphicsItem) and it.model.kind not in ("connector", "stroke", "frame"):
+                return it.item_id
+        return ""
+
+    def _begin_drag_item(self, scene_pt: QPointF) -> None:
+        self._create_start_scene = scene_pt
+        tool = self.current_tool
+
+        if tool == "arrow":
+            self._connector_start_item_id = self._find_anchor_item_at(scene_pt)
+            item = BoardItem(
+                kind="connector",
+                x=scene_pt.x(),
+                y=scene_pt.y(),
+                width=10.0,
+                height=10.0,
+                z_index=self.board_scene.document.next_z_index(),
+                data={
+                    "start_item_id": self._connector_start_item_id,
+                    "end_item_id": "",
+                    "start_pt": [scene_pt.x(), scene_pt.y()],
+                    "end_pt": [scene_pt.x() + 2.0, scene_pt.y() + 2.0],
+                    "stroke_color": self.shape_stroke_color,
+                    "stroke_width": self.shape_stroke_width,
+                    "arrow_end": True,
+                },
+            )
+        elif tool == "revcloud":
+            item = BoardItem(
+                kind="revcloud",
+                x=scene_pt.x(),
+                y=scene_pt.y(),
+                width=10.0,
+                height=10.0,
+                z_index=self.board_scene.document.next_z_index(),
+                data={
+                    "stroke_color": "#DC2626",
+                    "fill_color": "transparent",
+                    "stroke_width": 2.5,
+                    "arc_radius": 16.0,
+                },
+            )
+        elif tool == "callout":
+            item = BoardItem(
+                kind="callout",
+                x=scene_pt.x(),
+                y=scene_pt.y(),
+                width=200.0,
+                height=80.0,
+                z_index=self.board_scene.document.next_z_index(),
+                data={
+                    "target_pt": [scene_pt.x(), scene_pt.y()],
+                    "box_pt": [scene_pt.x() + 120.0, scene_pt.y() - 70.0],
+                    "box_w": 190.0,
+                    "box_h": 64.0,
+                    "text": "Ghi chú chi tiết...",
+                    "stroke_color": "#DC2626",
+                    "fill_color": "#FFFBEB",
+                    "text_color": "#0F172A",
+                    "font_size": 12,
+                },
+            )
+        elif tool == "frame":
+            idx = len(self.board_scene.document.frames()) + 1
+            item = BoardItem(
+                kind="frame",
+                x=scene_pt.x(),
+                y=scene_pt.y(),
+                width=10.0,
+                height=10.0,
+                z_index=self.board_scene.document.next_z_index(is_frame=True),
+                data={
+                    "title": f"Frame {idx}",
+                    "preset": "custom",
+                    "bg_color": "#FFFFFF",
+                    "border_color": "#3B82F6",
+                    "order": idx,
+                },
+            )
+        else:
+            item = BoardItem(
+                kind="shape",
+                x=scene_pt.x(),
+                y=scene_pt.y(),
+                width=10.0,
+                height=10.0,
+                z_index=self.board_scene.document.next_z_index(),
+                data={
+                    "shape_type": tool,
+                    "stroke_color": self.shape_stroke_color,
+                    "fill_color": self.shape_fill_color,
+                    "stroke_width": self.shape_stroke_width,
+                },
+            )
+
+        from archboard.canvas.items import create_graphics_item
+        gitem = create_graphics_item(item, self.board_scene)
+        self.board_scene.addItem(gitem)
+        self._creating_item = item
+        self._creating_gitem = gitem
+
+    def _update_drag_item(self, scene_pt: QPointF, shift: bool) -> None:
+        item = self._creating_item
+        gitem = self._creating_gitem
+        start = self._create_start_scene
+        if item is None or gitem is None or start is None:
+            return
+
+        if item.kind == "connector":
+            pt = snap_angle_point(start, scene_pt) if shift else scene_pt
+            item.data["end_pt"] = [pt.x(), pt.y()]
+            item.data["end_item_id"] = self._find_anchor_item_at(pt)
+            if item.data["end_item_id"] == item.data["start_item_id"]:
+                item.data["end_item_id"] = ""
+            gitem.sync_from_model()
+            return
+
+        if item.kind == "callout":
+            item.data["box_pt"] = [scene_pt.x(), scene_pt.y() - float(item.data.get("box_h", 64.0)) * 0.5]
+            gitem.sync_from_model()
+            return
+
+        dx = scene_pt.x() - start.x()
+        dy = scene_pt.y() - start.y()
+        if shift and item.kind in ("shape", "revcloud", "frame"):
+            side = max(abs(dx), abs(dy))
+            dx = math.copysign(side, dx) if dx != 0 else side
+            dy = math.copysign(side, dy) if dy != 0 else side
+
+        rect = QRectF(start, QPointF(start.x() + dx, start.y() + dy)).normalized()
+        item.x = rect.left()
+        item.y = rect.top()
+        item.width = max(12.0, rect.width())
+        item.height = max(12.0, rect.height())
+        gitem.sync_from_model()
+
+    def _finish_drag_item(self) -> None:
+        item = self._creating_item
+        gitem = self._creating_gitem
+        self._creating_item = None
+        self._creating_gitem = None
+        self._create_start_scene = None
+        if item is None or gitem is None:
+            return
+
+        self.board_scene.removeItem(gitem)
+        # Provide sensible default dimensions if user simply clicked without dragging
+        if item.kind == "frame" and item.width < 60.0 and item.height < 60.0:
+            item.width, item.height = 1280.0, 720.0
+        elif item.kind in ("shape", "revcloud") and item.width < 20.0 and item.height < 20.0:
+            item.width, item.height = 180.0, 120.0
+        elif item.kind == "connector":
+            sp = item.data.get("start_pt", [0, 0])
+            ep = item.data.get("end_pt", [0, 0])
+            if math.hypot(ep[0] - sp[0], ep[1] - sp[1]) < 12.0:
+                item.data["end_pt"] = [sp[0] + 180.0, sp[1]]
+
+        self.board_scene.push_add_command([item], f"Add {item.kind.title()}")
+        created_g = self.board_scene.graphics_items.get(item.id)
+        if created_g:
+            self.board_scene.clearSelection()
+            created_g.setSelected(True)
+        self.set_tool("select")
+
+    # ------------------------------------------------------------------
+    # Drag & Drop Images / PDFs directly onto Canvas
+    # ------------------------------------------------------------------
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if event.mimeData().hasUrls():
+            for url in event.mimeData().urls():
+                if url.isLocalFile():
+                    ext = Path(url.toLocalFile()).suffix.lower()
+                    if ext in IMAGE_EXTS or ext in PDF_EXTS:
+                        event.acceptProposedAction()
+                        return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event) -> None:
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+            return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        if not event.mimeData().hasUrls():
+            super().dropEvent(event)
+            return
+        scene_pt = self.mapToScene(event.position().toPoint())
+        img_paths: list[Path] = []
+        pdf_paths: list[Path] = []
+        for url in event.mimeData().urls():
+            if not url.isLocalFile():
+                continue
+            p = Path(url.toLocalFile())
+            ext = p.suffix.lower()
+            if ext in IMAGE_EXTS:
+                img_paths.append(p)
+            elif ext in PDF_EXTS:
+                pdf_paths.append(p)
+
+        offset = 0.0
+        for p in img_paths:
+            self.board_scene.insert_image_file(p, QPointF(scene_pt.x() + offset, scene_pt.y() + offset))
+            offset += 40.0
+
+        if pdf_paths:
+            self.pdf_files_dropped.emit(pdf_paths, QPointF(scene_pt.x() + offset, scene_pt.y()))
+        event.acceptProposedAction()
+
+    # ------------------------------------------------------------------
+    # Clipboard Copy & Paste (Cross-tab BoardItems + OS Screenshots/Files)
+    # ------------------------------------------------------------------
+
+    def copy_selection_to_clipboard(self) -> None:
+        payload = self.board_scene.serialize_selection_for_clipboard()
+        if payload is None:
+            return
+        QApplication.clipboard().setText(json.dumps(payload, ensure_ascii=False))
+
+    def paste_from_clipboard(self) -> None:
+        cb = QApplication.clipboard()
+        mime = cb.mimeData()
+        center = self.mapToScene(self.viewport().rect().center())
+
+        # 1. Check ArchBoard JSON items (supports cross-tab copy-paste!)
+        if mime.hasText():
+            txt = mime.text().strip()
+            if txt.startswith("{") and '"archboard_clipboard"' in txt:
+                try:
+                    payload = json.loads(txt)
+                    if payload.get("archboard_clipboard"):
+                        self.board_scene.paste_from_clipboard_payload(payload, center)
+                        return
+                except Exception:
+                    pass
+
+        # 2. Check pasted image (screenshot / browser copy)
+        if mime.hasImage():
+            img = cb.image()
+            if not img.isNull():
+                self.board_scene.insert_qimage(img, center)
+                return
+
+        # 3. Check pasted file URLs from Windows Explorer
+        if mime.hasUrls():
+            pdf_paths: list[Path] = []
+            offset = 0.0
+            for url in mime.urls():
+                if not url.isLocalFile():
+                    continue
+                p = Path(url.toLocalFile())
+                ext = p.suffix.lower()
+                if ext in IMAGE_EXTS:
+                    self.board_scene.insert_image_file(p, QPointF(center.x() + offset, center.y() + offset))
+                    offset += 36.0
+                elif ext in PDF_EXTS:
+                    pdf_paths.append(p)
+            if pdf_paths:
+                self.pdf_files_dropped.emit(pdf_paths, center)
+                return
+
+        # 4. Plain text pasted -> create Text Box
+        if mime.hasText() and mime.text().strip():
+            preset = CANVAS_BACKGROUNDS.get(self.board_scene.document.background, CANVAS_BACKGROUNDS["dot_grid"])
+            color = "#F8FAFC" if preset.is_dark else "#0F172A"
+            item = BoardItem(
+                kind="text",
+                x=center.x() - 120.0,
+                y=center.y() - 30.0,
+                width=280.0,
+                height=80.0,
+                z_index=self.board_scene.document.next_z_index(),
+                data={"text": mime.text().strip(), "color": color, "font_size": 16, "bold": False, "italic": False},
+            )
+            self.board_scene.push_add_command([item], "Paste Text")

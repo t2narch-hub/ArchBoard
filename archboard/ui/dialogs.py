@@ -1,0 +1,467 @@
+"""Export Dialog, Conflict Resolution Dialog, Settings & OAuth Wizard, and Drive Folder Picker."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
+    QPushButton,
+    QRadioButton,
+    QSpinBox,
+    QTabWidget,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from archboard.config import AppSettings
+from archboard.core.models import BoardDocument
+from archboard.i18n import tr
+from archboard.sync.drive_client import DriveClient, DriveEntry
+from archboard.sync.oauth import GoogleOAuthManager, OAuthConfigurationError
+from archboard.themes import CANVAS_BACKGROUNDS
+
+
+class ExportDialog(QDialog):
+    """Export dialog supporting Vector PDF, Hi-Res PNG (1x-4x), .wboard ZIP, and 4 scopes."""
+
+    def __init__(
+        self,
+        doc: BoardDocument,
+        has_selection: bool,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.doc = doc
+        self.setWindowTitle(tr("export.title"))
+        self.resize(520, 500)
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+
+        # Format group
+        fmt_box = QGroupBox(tr("export.format"))
+        fmt_lay = QVBoxLayout(fmt_box)
+        self.fmt_group = QButtonGroup(self)
+        self.rb_pdf = QRadioButton(tr("export.fmt_pdf"))
+        self.rb_png = QRadioButton(tr("export.fmt_png"))
+        self.rb_wboard = QRadioButton(tr("export.fmt_wboard"))
+        self.rb_pdf.setChecked(True)
+        for rb in (self.rb_pdf, self.rb_png, self.rb_wboard):
+            self.fmt_group.addButton(rb)
+            fmt_lay.addWidget(rb)
+            rb.toggled.connect(self._update_controls)
+        layout.addWidget(fmt_box)
+
+        # Scope group (All / Current Viewport / Frames / Selection)
+        self.scope_box = QGroupBox(tr("export.scope"))
+        scope_lay = QVBoxLayout(self.scope_box)
+        self.scope_group = QButtonGroup(self)
+        self.rb_all = QRadioButton(tr("export.scope_all"))
+        self.rb_viewport = QRadioButton(tr("export.scope_viewport"))
+        self.rb_frames = QRadioButton(tr("export.scope_frames"))
+        self.rb_selection = QRadioButton(tr("export.scope_selection"))
+        self.rb_all.setChecked(True)
+
+        frames = doc.frames()
+        self.rb_frames.setEnabled(len(frames) > 0)
+        self.rb_selection.setEnabled(has_selection)
+
+        for rb in (self.rb_all, self.rb_viewport, self.rb_frames, self.rb_selection):
+            self.scope_group.addButton(rb)
+            scope_lay.addWidget(rb)
+            rb.toggled.connect(self._update_controls)
+
+        self.frame_list = QListWidget()
+        self.frame_list.setMaximumHeight(120)
+        for f in frames:
+            it = QListWidgetItem(str(f.data.get("title", "Frame")))
+            it.setData(Qt.ItemDataRole.UserRole, f.id)
+            it.setCheckState(Qt.CheckState.Checked)
+            self.frame_list.addItem(it)
+        scope_lay.addWidget(self.frame_list)
+        layout.addWidget(self.scope_box)
+
+        # Options row
+        opt_row = QHBoxLayout()
+        self.scale_lbl = QLabel(tr("export.scale"))
+        self.scale_combo = QComboBox()
+        for label, val in (("1x", 1.0), ("2x (HD)", 2.0), ("3x (Ultra)", 3.0), ("4x (Print)", 4.0)):
+            self.scale_combo.addItem(label, val)
+        self.scale_combo.setCurrentIndex(1)
+        opt_row.addWidget(self.scale_lbl)
+        opt_row.addWidget(self.scale_combo)
+        opt_row.addStretch()
+        self.bg_cb = QCheckBox(tr("export.include_bg"))
+        self.bg_cb.setChecked(True)
+        opt_row.addWidget(self.bg_cb)
+        layout.addLayout(opt_row)
+
+        # Buttons
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        btn_cancel = QPushButton(tr("common.cancel"))
+        btn_cancel.setObjectName("SecondaryBtn")
+        btn_cancel.clicked.connect(self.reject)
+        btn_row.addWidget(btn_cancel)
+
+        btn_go = QPushButton(tr("export.export_btn"))
+        btn_go.setObjectName("PrimaryBtn")
+        btn_go.clicked.connect(self.accept)
+        btn_row.addWidget(btn_go)
+        layout.addLayout(btn_row)
+
+        self._update_controls()
+
+    def _update_controls(self) -> None:
+        is_wboard = self.rb_wboard.isChecked()
+        is_png = self.rb_png.isChecked()
+        self.scope_box.setEnabled(not is_wboard)
+        self.frame_list.setVisible(not is_wboard and self.rb_frames.isChecked())
+        self.scale_lbl.setVisible(is_png)
+        self.scale_combo.setVisible(is_png)
+        self.bg_cb.setVisible(not is_wboard)
+
+    def selected_format(self) -> str:
+        if self.rb_png.isChecked():
+            return "png"
+        if self.rb_wboard.isChecked():
+            return "wboard"
+        return "pdf"
+
+    def selected_scope(self) -> str:
+        if self.rb_viewport.isChecked():
+            return "viewport"
+        if self.rb_frames.isChecked():
+            return "frames"
+        if self.rb_selection.isChecked():
+            return "selection"
+        return "all"
+
+    def selected_frame_ids(self) -> list[str]:
+        ids: list[str] = []
+        for i in range(self.frame_list.count()):
+            it = self.frame_list.item(i)
+            if it.checkState() == Qt.CheckState.Checked:
+                ids.append(str(it.data(Qt.ItemDataRole.UserRole)))
+        return ids
+
+    def png_scale(self) -> float:
+        return float(self.scale_combo.currentData() or 2.0)
+
+    def include_background(self) -> bool:
+        return self.bg_cb.isChecked()
+
+
+class ConflictResolutionDialog(QDialog):
+    """Shows options to Smart Merge, Keep Local (+Conflict Copy), or Use Remote (+Conflict Copy)."""
+
+    def __init__(self, local_doc: BoardDocument, remote_doc: BoardDocument, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(tr("conflict.title"))
+        self.resize(540, 310)
+        self.choice: str = "cancel"
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+
+        desc = QLabel(tr("conflict.desc"))
+        desc.setWordWrap(True)
+        layout.addWidget(desc)
+
+        summary = QLabel(
+            f"• Local: <b>{len(local_doc.active_items())}</b> items (rev {local_doc.revision}, {local_doc.updated_at[:19]})\n"
+            f"• Google Drive: <b>{len(remote_doc.active_items())}</b> items (rev {remote_doc.revision}, {remote_doc.updated_at[:19]})"
+        )
+        summary.setObjectName("MutedLabel")
+        layout.addWidget(summary)
+
+        btn_merge = QPushButton(tr("conflict.merge"))
+        btn_merge.setObjectName("PrimaryBtn")
+        btn_merge.clicked.connect(lambda: self._pick("merge"))
+        layout.addWidget(btn_merge)
+
+        btn_local = QPushButton(tr("conflict.keep_local"))
+        btn_local.setObjectName("SecondaryBtn")
+        btn_local.clicked.connect(lambda: self._pick("keep_local"))
+        layout.addWidget(btn_local)
+
+        btn_remote = QPushButton(tr("conflict.keep_remote"))
+        btn_remote.setObjectName("SecondaryBtn")
+        btn_remote.clicked.connect(lambda: self._pick("keep_remote"))
+        layout.addWidget(btn_remote)
+
+        cancel_row = QHBoxLayout()
+        cancel_row.addStretch()
+        btn_cancel = QPushButton(tr("common.cancel"))
+        btn_cancel.clicked.connect(self.reject)
+        cancel_row.addWidget(btn_cancel)
+        layout.addLayout(cancel_row)
+
+    def _pick(self, choice: str) -> None:
+        self.choice = choice
+        self.accept()
+
+
+class SettingsDialog(QDialog):
+    """App settings dialog with Language/Theme/Sync and Google OAuth2 client_secret.json wizard."""
+
+    def __init__(self, settings: AppSettings, oauth: GoogleOAuthManager, parent=None) -> None:
+        super().__init__(parent)
+        self.settings = settings
+        self.oauth = oauth
+        self.setWindowTitle(tr("settings.title"))
+        self.resize(580, 440)
+
+        layout = QVBoxLayout(self)
+        tabs = QTabWidget()
+        layout.addWidget(tabs, 1)
+
+        # Tab 1: General
+        gen_widget = QWidget()
+        form = QFormLayout(gen_widget)
+        form.setSpacing(12)
+
+        self.lang_combo = QComboBox()
+        self.lang_combo.addItem("Tiếng Việt", "vi")
+        self.lang_combo.addItem("English", "en")
+        self.lang_combo.setCurrentIndex(0 if settings.language == "vi" else 1)
+        form.addRow(tr("settings.lang_label"), self.lang_combo)
+
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItem("Light Mode", "light")
+        self.theme_combo.addItem("Dark Mode", "dark")
+        self.theme_combo.setCurrentIndex(0 if settings.theme == "light" else 1)
+        form.addRow(tr("settings.theme_label"), self.theme_combo)
+
+        self.bg_combo = QComboBox()
+        for key in CANVAS_BACKGROUNDS:
+            self.bg_combo.addItem(tr(f"bg.{key}"), key)
+        idx = self.bg_combo.findData(settings.default_canvas_bg)
+        if idx >= 0:
+            self.bg_combo.setCurrentIndex(idx)
+        form.addRow(tr("settings.bg_label"), self.bg_combo)
+
+        sync_row = QHBoxLayout()
+        self.autosync_cb = QCheckBox()
+        self.autosync_cb.setChecked(settings.auto_sync_enabled)
+        self.debounce_spin = QSpinBox()
+        self.debounce_spin.setRange(2, 60)
+        self.debounce_spin.setValue(settings.auto_sync_debounce_sec)
+        sync_row.addWidget(self.autosync_cb)
+        sync_row.addWidget(self.debounce_spin)
+        sync_row.addStretch()
+        form.addRow(tr("settings.autosync"), sync_row)
+
+        self.drive_root_edit = QLineEdit(settings.default_drive_root_name)
+        form.addRow(tr("settings.drive_root"), self.drive_root_edit)
+
+        tabs.addTab(gen_widget, tr("settings.general"))
+
+        # Tab 2: Google Drive OAuth2 Setup
+        drive_widget = QWidget()
+        dlay = QVBoxLayout(drive_widget)
+        dlay.setSpacing(10)
+
+        self.oauth_status_lbl = QLabel()
+        self.oauth_status_lbl.setWordWrap(True)
+        dlay.addWidget(self.oauth_status_lbl)
+
+        import_row = QHBoxLayout()
+        btn_import = QPushButton(tr("settings.import_secret"))
+        btn_import.setObjectName("PrimaryBtn")
+        btn_import.clicked.connect(self._import_secret)
+        import_row.addWidget(btn_import)
+        import_row.addStretch()
+        dlay.addLayout(import_row)
+
+        guide = QTextEdit()
+        guide.setReadOnly(True)
+        guide.setPlainText(tr("settings.oauth_guide"))
+        dlay.addWidget(guide, 1)
+
+        tabs.addTab(drive_widget, tr("settings.drive"))
+        self._refresh_oauth_status()
+
+        # Footer buttons
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        btn_cancel = QPushButton(tr("common.cancel"))
+        btn_cancel.setObjectName("SecondaryBtn")
+        btn_cancel.clicked.connect(self.reject)
+        btn_row.addWidget(btn_cancel)
+
+        btn_save = QPushButton(tr("common.save"))
+        btn_save.setObjectName("PrimaryBtn")
+        btn_save.clicked.connect(self._save_and_accept)
+        btn_row.addWidget(btn_save)
+        layout.addLayout(btn_row)
+
+    def _refresh_oauth_status(self) -> None:
+        secret = self.oauth.client_secret_path()
+        if secret:
+            self.oauth_status_lbl.setText(f"✅ {tr('settings.oauth_status_ok', path=str(secret))}")
+        else:
+            self.oauth_status_lbl.setText(f"⚠️ {tr('settings.oauth_status_missing')}")
+
+    def _import_secret(self) -> None:
+        path_str, _ = QFileDialog.getOpenFileName(
+            self, tr("settings.import_secret"), "", "JSON Files (*.json)"
+        )
+        if not path_str:
+            return
+        try:
+            self.oauth.import_client_secret(Path(path_str))
+            self._refresh_oauth_status()
+        except (OAuthConfigurationError, Exception) as exc:
+            QMessageBox.warning(self, tr("common.error"), str(exc))
+
+    def _save_and_accept(self) -> None:
+        self.settings.language = str(self.lang_combo.currentData())
+        self.settings.theme = str(self.theme_combo.currentData())
+        self.settings.default_canvas_bg = str(self.bg_combo.currentData())
+        self.settings.auto_sync_enabled = self.autosync_cb.isChecked()
+        self.settings.auto_sync_debounce_sec = self.debounce_spin.value()
+        self.settings.default_drive_root_name = self.drive_root_edit.text().strip() or "ArchBoard"
+        self.settings.save()
+        self.accept()
+
+
+class DriveFolderPickerDialog(QDialog):
+    """Browse Google Drive (My Drive / Shared with Me) to pick a destination folder for saving a board."""
+
+    def __init__(self, drive_client: DriveClient, default_board_name: str, parent=None) -> None:
+        super().__init__(parent)
+        self.drive_client = drive_client
+        self.setWindowTitle(tr("action.save_to_drive"))
+        self.resize(560, 480)
+        self._stack: list[tuple[str, str]] = [("root", tr("home.my_drive"))]
+        self._shared_mode = False
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        name_row = QHBoxLayout()
+        name_row.addWidget(QLabel("Board Name:"))
+        self.name_edit = QLineEdit(default_board_name)
+        name_row.addWidget(self.name_edit, 1)
+        layout.addLayout(name_row)
+
+        nav_row = QHBoxLayout()
+        btn_my = QPushButton(tr("home.my_drive"))
+        btn_my.setObjectName("SecondaryBtn")
+        btn_my.clicked.connect(self._go_my_drive)
+        nav_row.addWidget(btn_my)
+
+        btn_shared = QPushButton(tr("home.shared_with_me"))
+        btn_shared.setObjectName("SecondaryBtn")
+        btn_shared.clicked.connect(self._go_shared)
+        nav_row.addWidget(btn_shared)
+
+        btn_up = QPushButton("↑ Up")
+        btn_up.setObjectName("SecondaryBtn")
+        btn_up.clicked.connect(self._go_up)
+        nav_row.addWidget(btn_up)
+
+        btn_new = QPushButton(tr("home.new_folder"))
+        btn_new.setObjectName("SecondaryBtn")
+        btn_new.clicked.connect(self._create_folder)
+        nav_row.addWidget(btn_new)
+        nav_row.addStretch()
+        layout.addLayout(nav_row)
+
+        self.path_lbl = QLabel()
+        self.path_lbl.setObjectName("MutedLabel")
+        layout.addWidget(self.path_lbl)
+
+        self.list_widget = QListWidget()
+        self.list_widget.itemDoubleClicked.connect(self._on_double_click)
+        layout.addWidget(self.list_widget, 1)
+
+        footer = QHBoxLayout()
+        footer.addStretch()
+        btn_cancel = QPushButton(tr("common.cancel"))
+        btn_cancel.setObjectName("SecondaryBtn")
+        btn_cancel.clicked.connect(self.reject)
+        footer.addWidget(btn_cancel)
+
+        btn_ok = QPushButton(tr("common.save"))
+        btn_ok.setObjectName("PrimaryBtn")
+        btn_ok.clicked.connect(self.accept)
+        footer.addWidget(btn_ok)
+        layout.addLayout(footer)
+
+        self._reload()
+
+    def current_folder_id(self) -> str:
+        return self._stack[-1][0]
+
+    def current_folder_name(self) -> str:
+        return self._stack[-1][1]
+
+    def board_name(self) -> str:
+        return self.name_edit.text().strip() or "Untitled Board"
+
+    def _go_my_drive(self) -> None:
+        self._shared_mode = False
+        self._stack = [("root", tr("home.my_drive"))]
+        self._reload()
+
+    def _go_shared(self) -> None:
+        self._shared_mode = True
+        self._stack = [("shared", tr("home.shared_with_me"))]
+        self._reload()
+
+    def _go_up(self) -> None:
+        if len(self._stack) > 1:
+            self._stack.pop()
+            self._reload()
+
+    def _create_folder(self) -> None:
+        if self._shared_mode and len(self._stack) == 1:
+            return
+        name, ok = QInputDialog.getText(self, tr("home.new_folder"), "Folder name:")
+        if ok and name.strip():
+            try:
+                self.drive_client.create_folder(name.strip(), parent_id=self.current_folder_id())
+                self._reload()
+            except Exception as exc:
+                QMessageBox.warning(self, tr("common.error"), str(exc))
+
+    def _on_double_click(self, item: QListWidgetItem) -> None:
+        entry: DriveEntry = item.data(Qt.ItemDataRole.UserRole)
+        if entry and entry.is_folder and not entry.is_board:
+            self._stack.append((entry.file_id, entry.name))
+            self._reload()
+
+    def _reload(self) -> None:
+        self.path_lbl.setText(" / ".join(name for _, name in self._stack))
+        self.list_widget.clear()
+        try:
+            is_shared_root = self._shared_mode and len(self._stack) == 1
+            entries = self.drive_client.list_folder(
+                folder_id=self.current_folder_id(), shared_with_me=is_shared_root
+            )
+            for e in entries:
+                if e.is_board:
+                    continue
+                it = QListWidgetItem(f"📁  {e.name}")
+                it.setData(Qt.ItemDataRole.UserRole, e)
+                self.list_widget.addItem(it)
+        except Exception as exc:
+            QMessageBox.warning(self, tr("common.error"), str(exc))
