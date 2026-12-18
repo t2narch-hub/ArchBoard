@@ -146,6 +146,12 @@ class BoardSyncController(QObject):
             self.drive_folder_id = meta["drive_folder_id"]
 
         self._pool = QThreadPool.globalInstance()
+        self._local_dirty = False
+        self._local_save_timer = QTimer(self)
+        self._local_save_timer.setSingleShot(True)
+        self._local_save_timer.setInterval(400)
+        self._local_save_timer.timeout.connect(self.flush_local_save)
+
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
         self._debounce.setInterval(max(1, debounce_seconds) * 1000)
@@ -209,12 +215,22 @@ class BoardSyncController(QObject):
         except Exception:
             pass
 
-    def mark_dirty(self) -> None:
-        """Save immediately to local disk (offline-first) and schedule background Drive sync."""
+    def flush_local_save(self, force: bool = False) -> None:
+        """Immediately persist local board.json if dirty or forced."""
+        self._local_save_timer.stop()
+        if not force and not self._local_dirty:
+            return
+        self._local_dirty = False
         doc = self._doc_provider()
         save_board_package(self.board_dir, doc)
         if not self.is_drive_backed:
             self.status_changed.emit("saved_local", "")
+
+    def mark_dirty(self) -> None:
+        """Schedule debounced local save (400ms, zero UI stutter) and background Drive sync."""
+        self._local_dirty = True
+        self._local_save_timer.start()
+        if not self.is_drive_backed:
             return
         self._dirty_pending = True
         self.status_changed.emit("pending", "")
@@ -224,6 +240,8 @@ class BoardSyncController(QObject):
     def sync_now(self, force_overwrite: bool = False) -> None:
         """Persist local copy and trigger background sync to Google Drive."""
         self._debounce.stop()
+        self._local_save_timer.stop()
+        self._local_dirty = False
         doc = self._doc_provider().deep_copy()
         save_board_package(self.board_dir, doc)
 

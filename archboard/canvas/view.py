@@ -18,7 +18,9 @@ from PySide6.QtGui import (
     QMouseEvent,
     QPainter,
     QPen,
+    QPixmap,
     QTabletEvent,
+    QTransform,
     QWheelEvent,
 )
 from PySide6.QtWidgets import QApplication, QGraphicsView
@@ -69,7 +71,10 @@ class InfiniteCanvasView(QGraphicsView):
             | QPainter.RenderHint.SmoothPixmapTransform
             | QPainter.RenderHint.TextAntialiasing
         )
-        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.SmartViewportUpdate)
+        self.setCacheMode(QGraphicsView.CacheModeFlag.CacheBackground)
+        self.setOptimizationFlag(QGraphicsView.OptimizationFlag.DontAdjustForAntialiasing, True)
+        self.setOptimizationFlag(QGraphicsView.OptimizationFlag.DontSavePainterState, True)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -78,6 +83,9 @@ class InfiniteCanvasView(QGraphicsView):
         self.setAcceptDrops(True)
         self.setMouseTracking(True)
         self.viewport().setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents, False)
+
+        # Cached background tile pixmaps keyed by (bg_key, px_size) for 60 FPS panning/zooming
+        self._bg_tile_cache: dict[tuple[str, int], QPixmap] = {}
 
         # Tool state
         self.current_tool: str = "select"
@@ -187,15 +195,49 @@ class InfiniteCanvasView(QGraphicsView):
         }
 
     # ------------------------------------------------------------------
-    # Infinite adaptive background rendering
+    # Infinite adaptive background rendering (C++-tiled QBrush + CacheBackground)
     # ------------------------------------------------------------------
 
+    def _get_bg_tile(self, bg_key: str, preset, px_size: int) -> QPixmap:
+        cache_key = (bg_key, px_size)
+        pm = self._bg_tile_cache.get(cache_key)
+        if pm is not None:
+            return pm
+
+        if len(self._bg_tile_cache) >= 24:
+            self._bg_tile_cache.clear()
+
+        pm = QPixmap(px_size, px_size)
+        pm.fill(QColor(preset.bg_hex))
+        p = QPainter(pm)
+        if preset.pattern == "dots":
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(preset.grid_hex))
+            r = 1.25
+            c = px_size * 0.5
+            p.drawEllipse(QPointF(c, c), r, r)
+        elif preset.pattern == "grid":
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            minor_pen = QPen(QColor(preset.grid_hex), 1.0)
+            major_pen = QPen(QColor(preset.major_grid_hex), 1.2)
+            p.setPen(minor_pen)
+            for i in range(1, 5):
+                pos = int(round(i * px_size / 5.0))
+                p.drawLine(pos, 0, pos, px_size)
+                p.drawLine(0, pos, px_size, pos)
+            p.setPen(major_pen)
+            p.drawLine(0, 0, 0, px_size)
+            p.drawLine(0, 0, px_size, 0)
+        p.end()
+        self._bg_tile_cache[cache_key] = pm
+        return pm
+
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
-        preset = CANVAS_BACKGROUNDS.get(
-            self.board_scene.document.background, CANVAS_BACKGROUNDS["dot_grid"]
-        )
-        painter.fillRect(rect, QColor(preset.bg_hex))
+        bg_key = self.board_scene.document.background
+        preset = CANVAS_BACKGROUNDS.get(bg_key, CANVAS_BACKGROUNDS["dot_grid"])
         if preset.pattern == "plain":
+            painter.fillRect(rect, QColor(preset.bg_hex))
             return
 
         zoom = max(0.01, self.current_zoom())
@@ -205,47 +247,25 @@ class InfiniteCanvasView(QGraphicsView):
         while step * zoom > 64.0:
             step *= 0.5
 
-        left = math.floor(rect.left() / step) * step
-        top = math.floor(rect.top() / step) * step
-        right = rect.right()
-        bottom = rect.bottom()
-
-        painter.save()
         if preset.pattern == "dots":
-            dot_pen = QPen(QColor(preset.grid_hex), max(1.6, 2.0 / zoom))
-            dot_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            painter.setPen(dot_pen)
-            pts: list[QPointF] = []
-            x = left
-            while x <= right:
-                y = top
-                while y <= bottom:
-                    pts.append(QPointF(x, y))
-                    y += step
-                x += step
-            if len(pts) <= 18_000:
-                painter.drawPoints(pts)
+            tile_scene = step
+            px_size = max(14, min(96, int(round(tile_scene * zoom))))
+            tile_pm = self._get_bg_tile(bg_key, preset, px_size)
+            brush = QBrush(tile_pm)
+            t = QTransform()
+            t.translate(-tile_scene * 0.5, -tile_scene * 0.5)
+            t.scale(tile_scene / px_size, tile_scene / px_size)
+            brush.setTransform(t)
+            painter.fillRect(rect, brush)
         elif preset.pattern == "grid":
-            minor_pen = QPen(QColor(preset.grid_hex), 1.0)
-            minor_pen.setCosmetic(True)
-            major_pen = QPen(QColor(preset.major_grid_hex), 1.2)
-            major_pen.setCosmetic(True)
-            major_step = step * 5.0
-
-            x = left
-            while x <= right:
-                is_major = abs((x % major_step)) < 0.01 or abs((x % major_step) - major_step) < 0.01
-                painter.setPen(major_pen if is_major else minor_pen)
-                painter.drawLine(QPointF(x, top), QPointF(x, bottom))
-                x += step
-
-            y = top
-            while y <= bottom:
-                is_major = abs((y % major_step)) < 0.01 or abs((y % major_step) - major_step) < 0.01
-                painter.setPen(major_pen if is_major else minor_pen)
-                painter.drawLine(QPointF(left, y), QPointF(right, y))
-                y += step
-        painter.restore()
+            tile_scene = step * 5.0
+            px_size = max(50, min(400, int(round(tile_scene * zoom))))
+            tile_pm = self._get_bg_tile(bg_key, preset, px_size)
+            brush = QBrush(tile_pm)
+            brush.setTransform(QTransform.fromScale(tile_scene / px_size, tile_scene / px_size))
+            painter.fillRect(rect, brush)
+        else:
+            painter.fillRect(rect, QColor(preset.bg_hex))
 
     # ------------------------------------------------------------------
     # Wheel Zoom & Keyboard Shortcuts

@@ -68,18 +68,22 @@ class PdfPagePickerDialog(QDialog):
         self.layout_combo.addItem(tr("pdf.layout_grid"), "grid")
         options_row.addWidget(self.layout_combo)
 
-        self.lock_cb = QCheckBox(tr("pdf.lock_after"))
-        self.lock_cb.setChecked(True)
+        from archboard.ui.material_widgets import MaterialSwitch
+
+        self.lock_cb = MaterialSwitch(checked=True)
         options_row.addWidget(self.lock_cb)
+        options_row.addWidget(QLabel(tr("pdf.lock_after")))
         options_row.addStretch()
 
         btn_cancel = QPushButton(tr("common.cancel"))
         btn_cancel.setObjectName("SecondaryBtn")
+        btn_cancel.setFixedHeight(38)
         btn_cancel.clicked.connect(self.reject)
         options_row.addWidget(btn_cancel)
 
         btn_insert = QPushButton(tr("pdf.insert_btn"))
         btn_insert.setObjectName("PrimaryBtn")
+        btn_insert.setFixedHeight(38)
         btn_insert.clicked.connect(self.accept)
         options_row.addWidget(btn_insert)
         layout.addLayout(options_row)

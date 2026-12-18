@@ -43,11 +43,8 @@ from archboard.ui.toolbars import ContextSelectionBar, FloatingToolDock
 
 
 def _pill_shadow(w: QFrame, dark: bool) -> None:
-    eff = QGraphicsDropShadowEffect(w)
-    eff.setBlurRadius(20)
-    eff.setOffset(0, 4)
-    eff.setColor(QColor(0, 0, 0, 85 if dark else 30))
-    w.setGraphicsEffect(eff)
+    # Avoid software QGraphicsDropShadowEffect over QGraphicsView for 60 FPS panning/ink.
+    w.setGraphicsEffect(None)
 
 
 class BoardTab(QWidget):
@@ -318,7 +315,8 @@ class BoardTab(QWidget):
                 pass
 
     def _on_document_changed(self) -> None:
-        self.drawer.refresh()
+        if self.drawer.isVisible():
+            self.drawer.refresh()
         self.sync.mark_dirty()
 
     def _on_selection_changed(self, items) -> None:
@@ -327,7 +325,8 @@ class BoardTab(QWidget):
 
     def _on_zoom_changed(self, z: float) -> None:
         self.btn_zoom_lbl.setText(f"{int(round(z * 100))}%")
-        self.drawer.minimap.update()
+        if self.drawer.isVisible():
+            self.drawer.minimap.update()
 
     def _on_ruler_toggled(self) -> None:
         vis = self.view.toggle_ruler()
@@ -350,8 +349,10 @@ class BoardTab(QWidget):
     def _on_bg_changed(self) -> None:
         key = str(self.bg_dropdown.currentData() or "dot_grid")
         self.scene.document.background = key
+        self.view.resetCachedContent()
         self.view.viewport().update()
-        self.drawer.minimap.update()
+        if self.drawer.isVisible():
+            self.drawer.minimap.update()
         self.sync.mark_dirty()
 
     def _toggle_drawer(self) -> None:
@@ -615,7 +616,7 @@ class BoardTab(QWidget):
             self.scene.render_thumbnail(self.board_dir / THUMBNAIL_NAME)
         except Exception:
             pass
-        save_board_package(self.board_dir, self.scene.document)
+        self.sync.flush_local_save(force=True)
         if self.sync.is_drive_backed:
             self.sync.sync_now()
             self.sync.release_soft_lock()

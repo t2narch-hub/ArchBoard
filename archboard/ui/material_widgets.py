@@ -333,7 +333,370 @@ class MaterialStepper(QFrame):
 
     def refresh_theme(self, dark_mode: bool) -> None:
         self._dark_mode = dark_mode
+        fg = "#E8ECF2" if dark_mode else "#1F242D"
+        self.val_lbl.setStyleSheet(f"background: transparent; color: {fg}; font-size: 13px; font-weight: 600;")
         self.btn_dec.setIcon(make_tool_icon("minus", dark_mode=dark_mode, size=14))
         self.btn_inc.setIcon(make_tool_icon("plus", dark_mode=dark_mode, size=14))
         self.btn_dec.setIconSize(QSize(14, 14))
         self.btn_inc.setIconSize(QSize(14, 14))
+
+
+class MaterialSwitch(QWidget):
+    """Google Material Design 3 pill toggle switch (replaces blank-checked QCheckBox)."""
+
+    toggled = Signal(bool)
+
+    def __init__(self, checked: bool = False, dark_mode: bool = False, parent=None) -> None:
+        super().__init__(parent)
+        self._checked = bool(checked)
+        self._dark_mode = dark_mode
+        self.setFixedSize(46, 26)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def isChecked(self) -> bool:
+        return self._checked
+
+    def setChecked(self, val: bool) -> None:
+        b = bool(val)
+        if b != self._checked:
+            self._checked = b
+            self.update()
+            if not self.signalsBlocked():
+                self.toggled.emit(self._checked)
+
+    def refresh_theme(self, dark_mode: bool) -> None:
+        self._dark_mode = dark_mode
+        self.update()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.setChecked(not self._checked)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event) -> None:
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QBrush, QPainter, QPen
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
+        rad = r.height() * 0.5
+
+        if self._checked:
+            track_col = QColor("#8AB4F8") if self._dark_mode else QColor("#1A73E8")
+            thumb_col = QColor("#08306B") if self._dark_mode else QColor("#FFFFFF")
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(track_col))
+            p.drawRoundedRect(r, rad, rad)
+            thumb_d = 18.0
+            tx = r.right() - thumb_d - 3.0
+            ty = (self.height() - thumb_d) * 0.5
+            p.setBrush(QBrush(thumb_col))
+            p.drawEllipse(QRectF(tx, ty, thumb_d, thumb_d))
+        else:
+            track_col = QColor("#3A404B") if self._dark_mode else QColor("#DCE2EC")
+            border_col = QColor("#7C8799") if self._dark_mode else QColor("#8D99AE")
+            thumb_col = QColor("#A6B0BF") if self._dark_mode else QColor("#64748B")
+            p.setPen(QPen(border_col, 1.5))
+            p.setBrush(QBrush(track_col))
+            p.drawRoundedRect(r, rad, rad)
+            thumb_d = 14.0
+            tx = r.left() + 5.0
+            ty = (self.height() - thumb_d) * 0.5
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(thumb_col))
+            p.drawEllipse(QRectF(tx, ty, thumb_d, thumb_d))
+        p.end()
+
+
+class _MaterialTabChip(QFrame):
+    """Single horizontally-aligned Material 3 browser tab ([Icon] + [Title] + [Circular Close])."""
+
+    clicked = Signal()
+    double_clicked = Signal()
+    close_clicked = Signal()
+
+    def __init__(
+        self,
+        title: str,
+        icon_name: str,
+        closable: bool = True,
+        dark_mode: bool = False,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self._title = title
+        self._icon_name = icon_name
+        self._closable = closable
+        self._active = False
+        self._hovered = False
+        self._dark_mode = dark_mode
+
+        self.setFixedHeight(38)
+        self.setMinimumWidth(104 if not closable else 132)
+        self.setMaximumWidth(260)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 0, 10 if closable else 16, 0)
+        lay.setSpacing(8)
+        lay.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+
+        self._icon_lbl = QLabel()
+        self._icon_lbl.setFixedSize(18, 18)
+        self._icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._icon_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._icon_lbl.setStyleSheet("background: transparent;")
+        lay.addWidget(self._icon_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self._title_lbl = QLabel(title)
+        self._title_lbl.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+        self._title_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        lay.addWidget(self._title_lbl, 1, Qt.AlignmentFlag.AlignVCenter)
+
+        self._close_btn: QToolButton | None = None
+        if closable:
+            btn = QToolButton()
+            btn.setFixedSize(24, 24)
+            btn.setIconSize(QSize(13, 13))
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip("Close Tab (Ctrl+W)")
+            btn.clicked.connect(self.close_clicked.emit)
+            lay.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
+            self._close_btn = btn
+
+        self._apply_style()
+
+    def title(self) -> str:
+        return self._title
+
+    def set_title(self, text: str) -> None:
+        self._title = text
+        self._title_lbl.setText(text)
+        self.adjustSize()
+
+    def set_icon_name(self, icon_name: str) -> None:
+        self._icon_name = icon_name
+        self._apply_style()
+
+    def set_active(self, active: bool) -> None:
+        if self._active != active:
+            self._active = active
+            self._apply_style()
+
+    def refresh_theme(self, dark_mode: bool) -> None:
+        self._dark_mode = dark_mode
+        self._apply_style()
+
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        if not self._active:
+            self._apply_style()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        if not self._active:
+            self._apply_style()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.double_clicked.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def _apply_style(self) -> None:
+        dark = self._dark_mode
+        if self._active:
+            bg = "#2F343D" if dark else "#F6F8FB"
+            fg = "#E8ECF2" if dark else "#1F242D"
+            weight = "600"
+            icon_col = "#8AB4F8" if (dark and self._icon_name == "board") else ("#1A73E8" if (not dark and self._icon_name == "board") else fg)
+        else:
+            bg = ("#2C313A" if dark else "#CFD7E4") if self._hovered else "transparent"
+            fg = "#A6B0BF" if dark else "#555E6D"
+            weight = "500"
+            icon_col = fg
+
+        self.setStyleSheet(
+            f"""
+            _MaterialTabChip {{
+                background-color: {bg};
+                border: none;
+                border-top-left-radius: 12px;
+                border-top-right-radius: 12px;
+            }}
+            """
+        )
+        self._icon_lbl.setPixmap(make_tool_icon(self._icon_name, dark_mode=dark, size=18, color_override=icon_col).pixmap(18, 18))
+        self._title_lbl.setStyleSheet(
+            f"background: transparent; color: {fg}; font-size: 13px; font-weight: {weight};"
+        )
+        if self._close_btn is not None:
+            c_fg = "#A6B0BF" if dark else "#555E6D"
+            c_hover = "rgba(255, 255, 255, 0.14)" if dark else "rgba(15, 23, 42, 0.10)"
+            c_press = "rgba(255, 255, 255, 0.22)" if dark else "rgba(15, 23, 42, 0.16)"
+            self._close_btn.setIcon(make_tool_icon("close", dark_mode=dark, size=13, color_override=c_fg))
+            self._close_btn.setStyleSheet(
+                f"""
+                QToolButton {{
+                    background-color: transparent;
+                    border: none;
+                    border-radius: 12px;
+                    padding: 0px;
+                }}
+                QToolButton:hover {{ background-color: {c_hover}; }}
+                QToolButton:pressed {{ background-color: {c_press}; }}
+                """
+            )
+
+
+class MaterialTabStrip(QFrame):
+    """Chrome / Google Material 3 top tab strip with inline `+` button right beside the last open tab."""
+
+    current_changed = Signal(int)
+    tab_close_requested = Signal(int)
+    tab_double_clicked = Signal(int)
+    new_tab_clicked = Signal()
+    settings_clicked = Signal()
+
+    def __init__(self, dark_mode: bool = False, parent=None) -> None:
+        super().__init__(parent)
+        self._dark_mode = dark_mode
+        self._chips: list[_MaterialTabChip] = []
+        self._current_idx: int = -1
+        self.setFixedHeight(45)
+
+        self._lay = QHBoxLayout(self)
+        self._lay.setContentsMargins(10, 7, 10, 0)
+        self._lay.setSpacing(4)
+        self._lay.setAlignment(Qt.AlignmentFlag.AlignBottom)
+
+        # Inline `+` New Board button sits right beside the last tab!
+        self.btn_plus = QToolButton()
+        self.btn_plus.setFixedSize(34, 34)
+        self.btn_plus.setIconSize(QSize(18, 18))
+        self.btn_plus.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_plus.clicked.connect(self.new_tab_clicked.emit)
+        self._lay.addWidget(self.btn_plus, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self._lay.addStretch(1)
+
+        # Settings icon button cleanly anchored on far right
+        self.btn_settings = QToolButton()
+        self.btn_settings.setFixedSize(34, 34)
+        self.btn_settings.setIconSize(QSize(18, 18))
+        self.btn_settings.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_settings.clicked.connect(self.settings_clicked.emit)
+        self._lay.addWidget(self.btn_settings, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.refresh_theme(dark_mode)
+
+    def add_tab(self, title: str, icon_name: str, closable: bool = True, tooltip: str = "") -> int:
+        chip = _MaterialTabChip(title, icon_name, closable=closable, dark_mode=self._dark_mode, parent=self)
+        if tooltip:
+            chip.setToolTip(tooltip)
+        idx = len(self._chips)
+        chip.clicked.connect(lambda c=chip: self._on_chip_clicked(c))
+        chip.double_clicked.connect(lambda c=chip: self._on_chip_double_clicked(c))
+        chip.close_clicked.connect(lambda c=chip: self._on_chip_close_clicked(c))
+        self._chips.append(chip)
+        # Insert right before the `+` button so `+` always hugs the last open tab!
+        self._lay.insertWidget(idx, chip, 0, Qt.AlignmentFlag.AlignBottom)
+        if self._current_idx < 0:
+            self.set_current_index(0)
+        return idx
+
+    def remove_tab(self, index: int) -> None:
+        if index < 0 or index >= len(self._chips):
+            return
+        chip = self._chips.pop(index)
+        self._lay.removeWidget(chip)
+        chip.deleteLater()
+        if self._current_idx >= len(self._chips):
+            self._current_idx = len(self._chips) - 1
+        elif self._current_idx > index:
+            self._current_idx -= 1
+        self._sync_active_states()
+
+    def set_current_index(self, index: int) -> None:
+        if index < 0 or index >= len(self._chips):
+            return
+        changed = index != self._current_idx
+        self._current_idx = index
+        self._sync_active_states()
+        if changed:
+            self.current_changed.emit(index)
+
+    def current_index(self) -> int:
+        return self._current_idx
+
+    def count(self) -> int:
+        return len(self._chips)
+
+    def tab_text(self, index: int) -> str:
+        if 0 <= index < len(self._chips):
+            return self._chips[index].title()
+        return ""
+
+    def set_tab_text(self, index: int, text: str) -> None:
+        if 0 <= index < len(self._chips):
+            self._chips[index].set_title(text)
+
+    def set_tab_icon_name(self, index: int, icon_name: str) -> None:
+        if 0 <= index < len(self._chips):
+            self._chips[index].set_icon_name(icon_name)
+
+    def tab_chip(self, index: int) -> _MaterialTabChip | None:
+        if 0 <= index < len(self._chips):
+            return self._chips[index]
+        return None
+
+    def _sync_active_states(self) -> None:
+        for i, c in enumerate(self._chips):
+            c.set_active(i == self._current_idx)
+
+    def _on_chip_clicked(self, chip: _MaterialTabChip) -> None:
+        if chip in self._chips:
+            self.set_current_index(self._chips.index(chip))
+
+    def _on_chip_double_clicked(self, chip: _MaterialTabChip) -> None:
+        if chip in self._chips:
+            self.tab_double_clicked.emit(self._chips.index(chip))
+
+    def _on_chip_close_clicked(self, chip: _MaterialTabChip) -> None:
+        if chip in self._chips:
+            self.tab_close_requested.emit(self._chips.index(chip))
+
+    def refresh_theme(self, dark_mode: bool) -> None:
+        self._dark_mode = dark_mode
+        bg = "#1F2329" if dark_mode else "#DCE2EC"
+        border = "#333A46" if dark_mode else "#C9D3E2"
+        hover = "#2C313A" if dark_mode else "#CFD7E4"
+        fg = "#E8ECF2" if dark_mode else "#1F242D"
+        muted = "#A6B0BF" if dark_mode else "#555E6D"
+        self.setStyleSheet(
+            f"MaterialTabStrip {{ background-color: {bg}; border-bottom: 1px solid {border}; }}"
+        )
+        btn_qss = (
+            f"QToolButton {{ background: transparent; border: none; border-radius: 17px; margin-bottom: 3px; }}"
+            f"QToolButton:hover {{ background-color: {hover}; }}"
+        )
+        self.btn_plus.setStyleSheet(btn_qss)
+        self.btn_settings.setStyleSheet(btn_qss)
+        self.btn_plus.setIcon(make_tool_icon("plus", dark_mode=dark_mode, size=18, color_override=fg))
+        self.btn_settings.setIcon(make_tool_icon("settings", dark_mode=dark_mode, size=18, color_override=muted))
+        for c in self._chips:
+            c.refresh_theme(dark_mode)
+

@@ -1,21 +1,19 @@
-"""MainWindow — Material Design 3 Multi-Tab container with unified icons and double-click tab rename."""
+"""MainWindow — Material Design 3 custom Chrome-style Tab Strip + Stacked Workspace."""
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
-    QHBoxLayout,
     QInputDialog,
     QMainWindow,
     QMessageBox,
-    QTabBar,
-    QTabWidget,
-    QToolButton,
+    QStackedWidget,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -39,11 +37,73 @@ from archboard.themes import get_stylesheet
 from archboard.ui.board_tab import BoardTab
 from archboard.ui.dialogs import SettingsDialog
 from archboard.ui.home_tab import HomeTab
-from archboard.ui.icons import make_tool_icon
+from archboard.ui.material_widgets import MaterialTabStrip
+
+
+class MaterialTabContainer(QWidget):
+    """Combines `MaterialTabStrip` (with inline `+` button) + `QStackedWidget` with a clean TabWidget-like API."""
+
+    def __init__(self, dark_mode: bool = False, parent=None) -> None:
+        super().__init__(parent)
+        self.tab_strip = MaterialTabStrip(dark_mode=dark_mode, parent=self)
+        self.stack = QStackedWidget(self)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.tab_strip)
+        lay.addWidget(self.stack, 1)
+
+        self.tab_strip.current_changed.connect(self.stack.setCurrentIndex)
+
+    def add_page(self, widget: QWidget, title: str, icon_name: str, closable: bool = True, tooltip: str = "") -> int:
+        self.stack.addWidget(widget)
+        return self.tab_strip.add_tab(title, icon_name, closable=closable, tooltip=tooltip)
+
+    def removeTab(self, index: int) -> None:
+        w = self.stack.widget(index)
+        if w is not None:
+            self.stack.removeWidget(w)
+        self.tab_strip.remove_tab(index)
+        cur = self.tab_strip.current_index()
+        if 0 <= cur < self.stack.count():
+            self.stack.setCurrentIndex(cur)
+
+    def count(self) -> int:
+        return self.stack.count()
+
+    def widget(self, index: int) -> QWidget | None:
+        return self.stack.widget(index)
+
+    def currentWidget(self) -> QWidget | None:
+        return self.stack.currentWidget()
+
+    def currentIndex(self) -> int:
+        return self.stack.currentIndex()
+
+    def setCurrentIndex(self, index: int) -> None:
+        if 0 <= index < self.stack.count():
+            self.tab_strip.set_current_index(index)
+            self.stack.setCurrentIndex(index)
+
+    def indexOf(self, widget: QWidget) -> int:
+        return self.stack.indexOf(widget)
+
+    def tabText(self, index: int) -> str:
+        return self.tab_strip.tab_text(index)
+
+    def setTabText(self, index: int, text: str) -> None:
+        self.tab_strip.set_tab_text(index, text)
+
+    def setTabIconName(self, index: int, icon_name: str) -> None:
+        self.tab_strip.set_tab_icon_name(index, icon_name)
+
+    def refresh_theme(self, dark_mode: bool) -> None:
+        self.tab_strip.refresh_theme(dark_mode)
 
 
 class MainWindow(QMainWindow):
-    """Top-level ArchBoard window with Material 3 multi-tab bar, double-click rename, and shortcuts."""
+    """Top-level ArchBoard window with Material 3 custom tab strip, inline `+`, and double-click rename."""
 
     def __init__(self, settings: AppSettings) -> None:
         super().__init__()
@@ -62,42 +122,15 @@ class MainWindow(QMainWindow):
 
         dark = self.settings.theme == "dark"
 
-        # Chrome/Material 3 Multi-Tab container (custom circular close button per board tab)
-        self.tabs = QTabWidget()
-        self.tabs.setTabsClosable(False)
-        self.tabs.setMovable(True)
-        self.tabs.setDocumentMode(True)
-        self.tabs.setIconSize(QSize(18, 18))
-        self.tabs.tabBarDoubleClicked.connect(self._on_tab_double_clicked)
+        # Custom Chrome/Material 3 tab strip (aligned icons/title/close + inline `+` button!)
+        self.tabs = MaterialTabContainer(dark_mode=dark, parent=self)
+        self.tabs.tab_strip.tab_close_requested.connect(self._close_tab)
+        self.tabs.tab_strip.tab_double_clicked.connect(self._on_tab_double_clicked)
+        self.tabs.tab_strip.new_tab_clicked.connect(self.create_new_local_board)
+        self.tabs.tab_strip.settings_clicked.connect(self.open_settings)
+        self.tabs.tab_strip.btn_plus.setToolTip(tr("tab.new_board"))
+        self.tabs.tab_strip.btn_settings.setToolTip(tr("home.settings"))
         self.setCentralWidget(self.tabs)
-
-        # Top-right corner widget (+ New Board & Settings)
-        corner = QWidget()
-        c_lay = QHBoxLayout(corner)
-        c_lay.setContentsMargins(4, 4, 8, 2)
-        c_lay.setSpacing(4)
-
-        self.btn_plus = QToolButton()
-        self.btn_plus.setIcon(make_tool_icon("plus", dark_mode=dark, size=18))
-        self.btn_plus.setIconSize(QSize(18, 18))
-        self.btn_plus.setToolTip(tr("tab.new_board"))
-        self.btn_plus.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_plus.setFixedSize(34, 34)
-        self.btn_plus.setStyleSheet("QToolButton { border-radius: 17px; }")
-        self.btn_plus.clicked.connect(self.create_new_local_board)
-        c_lay.addWidget(self.btn_plus)
-
-        self.btn_top_settings = QToolButton()
-        self.btn_top_settings.setIcon(make_tool_icon("settings", dark_mode=dark, size=18))
-        self.btn_top_settings.setIconSize(QSize(18, 18))
-        self.btn_top_settings.setToolTip(tr("home.settings"))
-        self.btn_top_settings.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_top_settings.setFixedSize(34, 34)
-        self.btn_top_settings.setStyleSheet("QToolButton { border-radius: 17px; }")
-        self.btn_top_settings.clicked.connect(self.open_settings)
-        c_lay.addWidget(self.btn_top_settings)
-
-        self.tabs.setCornerWidget(corner, Qt.Corner.TopRightCorner)
 
         # Persistent Home Tab (index 0, non-closable)
         self.home_tab = HomeTab(self.settings, self.oauth, None, self)
@@ -111,9 +144,7 @@ class MainWindow(QMainWindow):
         self.home_tab.disconnect_drive_requested.connect(self.disconnect_google_drive)
         self.home_tab.open_settings_requested.connect(self.open_settings)
 
-        self.tabs.addTab(self.home_tab, make_tool_icon("home", dark_mode=dark, size=18), tr("tab.home"))
-        self.tabs.tabBar().setTabButton(0, QTabBar.ButtonPosition.RightSide, None)
-        self.tabs.tabBar().setTabButton(0, QTabBar.ButtonPosition.LeftSide, None)
+        self.tabs.add_page(self.home_tab, tr("tab.home"), icon_name="home", closable=False)
 
         self._setup_shortcuts()
         self._apply_theme()
@@ -197,12 +228,7 @@ class MainWindow(QMainWindow):
         if not isinstance(w, BoardTab):
             return
         current_name = w.scene.document.name
-        new_name, ok = QInputDialog.getText(
-            self,
-            "Rename Board",
-            "Board name:",
-            text=current_name,
-        )
+        new_name, ok = QInputDialog.getText(self, "Rename Board", "Board name:", text=current_name)
         if ok and new_name.strip():
             self.rename_board_tab(w, new_name.strip())
 
@@ -254,13 +280,11 @@ class MainWindow(QMainWindow):
         self.home_tab.set_drive_client(None, "")
 
     # ------------------------------------------------------------------
-    # Creating & Opening Local / Google Drive Boards
+    # Creating, Opening, and Deleting Boards
     # ------------------------------------------------------------------
 
     def create_new_local_board(self) -> None:
-        name, ok = QInputDialog.getText(
-            self, tr("home.new_local"), "Board Name:", text=tr("tab.untitled")
-        )
+        name, ok = QInputDialog.getText(self, tr("home.new_local"), "Board Name:", text=tr("tab.untitled"))
         if not ok or not name.strip():
             return
         folder, doc = create_board_package(
@@ -393,11 +417,10 @@ class MainWindow(QMainWindow):
             drive_folder_id=drive_folder_id,
             parent=self,
         )
-        dark = self.settings.theme == "dark"
-        tab_icon = make_tool_icon("cloud" if drive_folder_id else "board", dark_mode=dark, size=18)
-        idx = self.tabs.addTab(tab, tab_icon, doc.name)
-        self.tabs.setTabToolTip(idx, "Double-click tab to rename board")
-        self._attach_tab_close_button(idx, tab)
+        icon_name = "cloud" if drive_folder_id else "board"
+        idx = self.tabs.add_page(
+            tab, doc.name, icon_name=icon_name, closable=True, tooltip="Double-click tab to rename board"
+        )
         self.tabs.setCurrentIndex(idx)
 
         tab.title_changed.connect(lambda new_name, t=tab: self._update_tab_title(t, new_name))
@@ -407,56 +430,6 @@ class MainWindow(QMainWindow):
 
         self._record_recent(doc.name, source, str(board_dir), drive_folder_id, parent_name)
         return tab
-
-    def _make_tab_close_widget(self, tab: BoardTab) -> QWidget:
-        """Create a spacious Material 3 circular close button with subtle hover circle."""
-        dark = self.settings.theme == "dark"
-        holder = QWidget()
-        holder.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        lay = QHBoxLayout(holder)
-        lay.setContentsMargins(6, 0, 6, 0)
-        lay.setSpacing(0)
-
-        btn = QToolButton()
-        btn.setFixedSize(24, 24)
-        btn.setIconSize(QSize(13, 13))
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setToolTip("Close Tab (Ctrl+W)")
-        self._style_close_btn(btn, dark)
-        btn.clicked.connect(lambda _checked=False, t=tab: self._close_tab_widget(t))
-        lay.addWidget(btn)
-        holder._close_btn = btn  # type: ignore[attr-defined]
-        return holder
-
-    def _style_close_btn(self, btn: QToolButton, dark: bool) -> None:
-        fg = "#A6B0BF" if dark else "#555E6D"
-        hover_bg = "rgba(255, 255, 255, 0.14)" if dark else "rgba(15, 23, 42, 0.10)"
-        press_bg = "rgba(255, 255, 255, 0.22)" if dark else "rgba(15, 23, 42, 0.16)"
-        btn.setIcon(make_tool_icon("close", dark_mode=dark, size=13, color_override=fg))
-        btn.setStyleSheet(
-            f"""
-            QToolButton {{
-                background-color: transparent;
-                border: none;
-                border-radius: 12px;
-                padding: 0px;
-            }}
-            QToolButton:hover {{
-                background-color: {hover_bg};
-            }}
-            QToolButton:pressed {{
-                background-color: {press_bg};
-            }}
-            """
-        )
-
-    def _attach_tab_close_button(self, index: int, tab: BoardTab) -> None:
-        self.tabs.tabBar().setTabButton(index, QTabBar.ButtonPosition.RightSide, self._make_tab_close_widget(tab))
-
-    def _close_tab_widget(self, tab: BoardTab) -> None:
-        idx = self.tabs.indexOf(tab)
-        if idx > 0:
-            self._close_tab(idx)
 
     def delete_board(self, source: str, target: str, display_name: str, confirm: bool = True) -> bool:
         """Delete a Local board folder or move a Google Drive board/folder to Trash safely."""
@@ -472,7 +445,6 @@ class MainWindow(QMainWindow):
             if reply != QMessageBox.StandardButton.Yes:
                 return False
 
-        # Close tab if currently open (without re-uploading deleted board)
         for i in range(self.tabs.count() - 1, 0, -1):
             w = self.tabs.widget(i)
             if not isinstance(w, BoardTab):
@@ -482,8 +454,6 @@ class MainWindow(QMainWindow):
             if match_drive or match_local:
                 self.tabs.removeTab(i)
                 w.deleteLater()
-
-        import shutil
 
         try:
             if source == "drive":
@@ -513,9 +483,7 @@ class MainWindow(QMainWindow):
     def _update_tab_title(self, tab: BoardTab, new_name: str) -> None:
         idx = self.tabs.indexOf(tab)
         if idx >= 0:
-            dark = self.settings.theme == "dark"
-            icon = make_tool_icon("cloud" if tab.sync.is_drive_backed else "board", dark_mode=dark, size=18)
-            self.tabs.setTabIcon(idx, icon)
+            self.tabs.setTabIconName(idx, "cloud" if tab.sync.is_drive_backed else "board")
             self.tabs.setTabText(idx, new_name)
 
     def _record_recent(
@@ -567,26 +535,19 @@ class MainWindow(QMainWindow):
         if app is not None:
             app.setStyleSheet(get_stylesheet(self.settings.theme))
         dark = self.settings.theme == "dark"
-        self.tabs.setTabIcon(0, make_tool_icon("home", dark_mode=dark, size=18))
-        self.btn_plus.setIcon(make_tool_icon("plus", dark_mode=dark, size=18))
-        self.btn_top_settings.setIcon(make_tool_icon("settings", dark_mode=dark, size=18))
+        self.tabs.refresh_theme(dark)
         self.home_tab.apply_theme(dark)
         for i in range(1, self.tabs.count()):
             w = self.tabs.widget(i)
             if isinstance(w, BoardTab):
-                self.tabs.setTabIcon(
-                    i, make_tool_icon("cloud" if w.sync.is_drive_backed else "board", dark_mode=dark, size=18)
-                )
-                holder = self.tabs.tabBar().tabButton(i, QTabBar.ButtonPosition.RightSide)
-                if holder is not None and hasattr(holder, "_close_btn"):
-                    self._style_close_btn(holder._close_btn, dark)  # type: ignore[attr-defined]
+                self.tabs.setTabIconName(i, "cloud" if w.sync.is_drive_backed else "board")
                 w.apply_theme_and_language(dark)
 
     def _retranslate_all(self) -> None:
         self.setWindowTitle(tr("app.title"))
         self.tabs.setTabText(0, tr("tab.home"))
-        self.btn_plus.setToolTip(tr("tab.new_board"))
-        self.btn_top_settings.setToolTip(tr("home.settings"))
+        self.tabs.tab_strip.btn_plus.setToolTip(tr("tab.new_board"))
+        self.tabs.tab_strip.btn_settings.setToolTip(tr("home.settings"))
         self.home_tab.retranslate()
         dark = self.settings.theme == "dark"
         for i in range(1, self.tabs.count()):

@@ -26,11 +26,10 @@ from archboard.ui.material_widgets import MaterialStepper
 
 
 def _apply_pill_shadow(widget: QFrame, dark_mode: bool = False) -> None:
-    shadow = QGraphicsDropShadowEffect(widget)
-    shadow.setBlurRadius(22)
-    shadow.setOffset(0, 5)
-    shadow.setColor(QColor(0, 0, 0, 90 if dark_mode else 34))
-    widget.setGraphicsEffect(shadow)
+    # Avoid QGraphicsDropShadowEffect over QGraphicsView: software Gaussian blur causes
+    # per-frame full-overlay recompositing lag on Windows. Crisp Material 3 elevation borders
+    # in themes.py keep floating pills sharp at 60 FPS.
+    widget.setGraphicsEffect(None)
 
 
 class FloatingToolDock(QFrame):

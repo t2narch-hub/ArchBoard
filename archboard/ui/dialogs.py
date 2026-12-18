@@ -106,20 +106,25 @@ class ExportDialog(QDialog):
         opt_row.addWidget(self.scale_lbl)
         opt_row.addWidget(self.scale_combo)
         opt_row.addStretch()
-        self.bg_cb = QCheckBox(tr("export.include_bg"))
-        self.bg_cb.setChecked(True)
+        from archboard.ui.material_widgets import MaterialSwitch
+
+        self.bg_cb = MaterialSwitch(checked=True, dark_mode=dark_mode)
+        self.bg_lbl = QLabel(tr("export.include_bg"))
         opt_row.addWidget(self.bg_cb)
+        opt_row.addWidget(self.bg_lbl)
         layout.addLayout(opt_row)
 
         btn_row = QHBoxLayout()
         btn_row.addStretch()
         btn_cancel = QPushButton(tr("common.cancel"))
         btn_cancel.setObjectName("SecondaryBtn")
+        btn_cancel.setFixedHeight(38)
         btn_cancel.clicked.connect(self.reject)
         btn_row.addWidget(btn_cancel)
 
         btn_go = QPushButton(tr("export.export_btn"))
         btn_go.setObjectName("PrimaryBtn")
+        btn_go.setFixedHeight(38)
         btn_go.clicked.connect(self.accept)
         btn_row.addWidget(btn_go)
         layout.addLayout(btn_row)
@@ -134,6 +139,7 @@ class ExportDialog(QDialog):
         self.scale_lbl.setVisible(is_png)
         self.scale_combo.setVisible(is_png)
         self.bg_cb.setVisible(not is_wboard)
+        self.bg_lbl.setVisible(not is_wboard)
 
     def selected_format(self) -> str:
         if self.rb_png.isChecked():
@@ -217,45 +223,74 @@ class ConflictResolutionDialog(QDialog):
 
 
 class SettingsDialog(QDialog):
-    """Material 3 Settings dialog using MaterialDropdown, MaterialStepper, and OAuth2 setup wizard."""
+    """Material Design 3 Settings dialog with Segmented Pill Tabs, MaterialSwitch, MaterialDropdown, and MaterialStepper."""
 
     def __init__(self, settings: AppSettings, oauth: GoogleOAuthManager, parent=None) -> None:
         super().__init__(parent)
         self.settings = settings
         self.oauth = oauth
-        dark = settings.theme == "dark"
+        self._dark = settings.theme == "dark"
         self.setWindowTitle(tr("settings.title"))
-        self.resize(600, 460)
+        self.resize(620, 490)
+
+        from PySide6.QtWidgets import QFrame, QStackedWidget
+        from archboard.ui.material_widgets import MaterialSwitch
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(14)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setSpacing(16)
 
-        tabs = QTabWidget()
-        layout.addWidget(tabs, 1)
+        # Header title
+        hdr_col = "#E8ECF2" if self._dark else "#1F242D"
+        hdr = QLabel(tr("settings.title"))
+        hdr.setStyleSheet(f"font-size: 18px; font-weight: 700; color: {hdr_col}; background: transparent;")
+        layout.addWidget(hdr)
 
-        # Tab 1: General
-        gen_widget = QWidget()
-        form = QFormLayout(gen_widget)
-        form.setContentsMargins(16, 18, 16, 16)
-        form.setSpacing(14)
+        # Material 3 Full-Width Segmented Pill Tab Bar (matches preview 100%)
+        seg_bg = "#3A404B" if self._dark else "#E3E9F2"
+        seg_bar = QFrame()
+        seg_bar.setFixedHeight(44)
+        seg_bar.setStyleSheet(f"QFrame {{ background-color: {seg_bg}; border-radius: 22px; }}")
+        seg_lay = QHBoxLayout(seg_bar)
+        seg_lay.setContentsMargins(4, 4, 4, 4)
+        seg_lay.setSpacing(4)
 
-        self.lang_combo = MaterialDropdown(pill_style=False, dark_mode=dark)
-        self.lang_combo.setMinimumWidth(240)
+        self.btn_tab_general = QPushButton(tr("settings.general").replace("&", "&&"))
+        self.btn_tab_drive = QPushButton(tr("settings.drive").replace("&", "&&"))
+        for b in (self.btn_tab_general, self.btn_tab_drive):
+            b.setFixedHeight(36)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            seg_lay.addWidget(b, 1)
+        layout.addWidget(seg_bar)
+
+        self.stack = QStackedWidget()
+        layout.addWidget(self.stack, 1)
+
+        # Page 1: Appearance & General
+        gen_card = QFrame()
+        gen_card.setObjectName("SettingsCard")
+        form = QFormLayout(gen_card)
+        form.setContentsMargins(20, 18, 20, 18)
+        form.setVerticalSpacing(14)
+        form.setHorizontalSpacing(18)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
+        self.lang_combo = MaterialDropdown(pill_style=False, dark_mode=self._dark)
+        self.lang_combo.setMinimumWidth(260)
         self.lang_combo.addItem("English (Default)", "en")
         self.lang_combo.addItem("Tiếng Việt", "vi")
         self.lang_combo.setCurrentIndex(0 if settings.language == "en" else 1)
         form.addRow(tr("settings.lang_label"), self.lang_combo)
 
-        self.theme_combo = MaterialDropdown(pill_style=False, dark_mode=dark)
-        self.theme_combo.setMinimumWidth(240)
+        self.theme_combo = MaterialDropdown(pill_style=False, dark_mode=self._dark)
+        self.theme_combo.setMinimumWidth(260)
         self.theme_combo.addItem("Light Mode (Soft Gray)", "light")
         self.theme_combo.addItem("Dark Mode (DarkGrey)", "dark")
         self.theme_combo.setCurrentIndex(0 if settings.theme == "light" else 1)
         form.addRow(tr("settings.theme_label"), self.theme_combo)
 
-        self.bg_combo = MaterialDropdown(pill_style=False, dark_mode=dark)
-        self.bg_combo.setMinimumWidth(240)
+        self.bg_combo = MaterialDropdown(pill_style=False, dark_mode=self._dark)
+        self.bg_combo.setMinimumWidth(260)
         for key in CANVAS_BACKGROUNDS:
             self.bg_combo.addItem(tr(f"bg.{key}"), key, icon=make_bg_chip_icon(key, size=18))
         idx = self.bg_combo.findData(settings.default_canvas_bg)
@@ -265,10 +300,9 @@ class SettingsDialog(QDialog):
 
         sync_row = QHBoxLayout()
         sync_row.setSpacing(12)
-        self.autosync_cb = QCheckBox()
-        self.autosync_cb.setChecked(settings.auto_sync_enabled)
+        self.autosync_cb = MaterialSwitch(checked=settings.auto_sync_enabled, dark_mode=self._dark)
         self.debounce_stepper = MaterialStepper(
-            minimum=2, maximum=60, step=1, value=settings.auto_sync_debounce_sec, suffix=" s", dark_mode=dark
+            minimum=2, maximum=60, step=1, value=settings.auto_sync_debounce_sec, suffix=" s", dark_mode=self._dark
         )
         sync_row.addWidget(self.autosync_cb)
         sync_row.addWidget(self.debounce_stepper)
@@ -276,24 +310,28 @@ class SettingsDialog(QDialog):
         form.addRow(tr("settings.autosync"), sync_row)
 
         self.drive_root_edit = QLineEdit(settings.default_drive_root_name)
-        self.drive_root_edit.setMinimumWidth(240)
+        self.drive_root_edit.setMinimumWidth(260)
+        self.drive_root_edit.setFixedHeight(40)
         form.addRow(tr("settings.drive_root"), self.drive_root_edit)
 
-        # Escape '&' -> '&&' so Qt never hides '&' as a keyboard mnemonic!
-        tabs.addTab(gen_widget, tr("settings.general").replace("&", "&&"))
+        self.stack.addWidget(gen_card)
 
-        # Tab 2: Google Drive OAuth2 Setup
-        drive_widget = QWidget()
-        dlay = QVBoxLayout(drive_widget)
-        dlay.setContentsMargins(16, 16, 16, 16)
+        # Page 2: Google Drive OAuth2
+        drive_card = QFrame()
+        drive_card.setObjectName("SettingsCard")
+        dlay = QVBoxLayout(drive_card)
+        dlay.setContentsMargins(20, 18, 20, 18)
         dlay.setSpacing(12)
 
         scope_row = QHBoxLayout()
-        scope_row.addWidget(QLabel("Drive Scope:"))
-        self.scope_combo = MaterialDropdown(pill_style=False, dark_mode=dark)
-        self.scope_combo.setMinimumWidth(340)
-        self.scope_combo.addItem("App Folders Only — drive.file (Recommended, Advanced Protection OK)", "drive_file")
-        self.scope_combo.addItem("Full Drive Access — drive (Requires Advanced Protection OFF)", "drive_full")
+        scope_row.setSpacing(12)
+        scope_lbl = QLabel("Drive Scope:")
+        scope_lbl.setStyleSheet(f"font-weight: 500; color: {hdr_col}; background: transparent;")
+        scope_row.addWidget(scope_lbl)
+        self.scope_combo = MaterialDropdown(pill_style=False, dark_mode=self._dark)
+        self.scope_combo.setMinimumWidth(360)
+        self.scope_combo.addItem("ArchBoard Folders — drive.file (Recommended)", "drive_file")
+        self.scope_combo.addItem("Full Drive — drive (Advanced Protection OFF)", "drive_full")
         self.scope_combo.setCurrentIndex(1 if settings.drive_scope_mode == "drive_full" else 0)
         scope_row.addWidget(self.scope_combo, 1)
         dlay.addLayout(scope_row)
@@ -305,6 +343,8 @@ class SettingsDialog(QDialog):
         import_row = QHBoxLayout()
         btn_import = QPushButton(tr("settings.import_secret"))
         btn_import.setObjectName("PrimaryBtn")
+        btn_import.setFixedHeight(38)
+        btn_import.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_import.clicked.connect(self._import_secret)
         import_row.addWidget(btn_import)
         import_row.addStretch()
@@ -315,30 +355,60 @@ class SettingsDialog(QDialog):
         guide.setPlainText(tr("settings.oauth_guide"))
         dlay.addWidget(guide, 1)
 
-        tabs.addTab(drive_widget, tr("settings.drive").replace("&", "&&"))
+        self.stack.addWidget(drive_card)
         self._refresh_oauth_status()
 
+        self.btn_tab_general.clicked.connect(lambda: self._switch_tab(0))
+        self.btn_tab_drive.clicked.connect(lambda: self._switch_tab(1))
+        self._switch_tab(0)
+
+        # Footer pill buttons
         btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
         btn_row.addStretch()
         btn_cancel = QPushButton(tr("common.cancel"))
         btn_cancel.setObjectName("SecondaryBtn")
+        btn_cancel.setFixedHeight(38)
+        btn_cancel.setMinimumWidth(92)
+        btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_cancel.clicked.connect(self.reject)
         btn_row.addWidget(btn_cancel)
 
         btn_save = QPushButton(tr("common.save"))
         btn_save.setObjectName("PrimaryBtn")
+        btn_save.setFixedHeight(38)
+        btn_save.setMinimumWidth(96)
+        btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_save.clicked.connect(self._save_and_accept)
         btn_row.addWidget(btn_save)
         layout.addLayout(btn_row)
+
+    def _switch_tab(self, index: int) -> None:
+        self.stack.setCurrentIndex(index)
+        active_bg = "#2F343D" if self._dark else "#F6F8FB"
+        active_fg = "#8AB4F8" if self._dark else "#1A73E8"
+        idle_fg = "#A6B0BF" if self._dark else "#555E6D"
+        active_qss = (
+            f"QPushButton {{ background-color: {active_bg}; color: {active_fg}; border: none; "
+            f"border-radius: 18px; font-weight: 600; font-size: 13px; }}"
+        )
+        idle_qss = (
+            f"QPushButton {{ background-color: transparent; color: {idle_fg}; border: none; "
+            f"border-radius: 18px; font-weight: 500; font-size: 13px; }}"
+        )
+        self.btn_tab_general.setStyleSheet(active_qss if index == 0 else idle_qss)
+        self.btn_tab_drive.setStyleSheet(active_qss if index == 1 else idle_qss)
 
     def _refresh_oauth_status(self) -> None:
         secret = self.oauth.client_secret_path()
         if secret:
             self.oauth_status_lbl.setText(tr("settings.oauth_status_ok", path=str(secret)))
-            self.oauth_status_lbl.setStyleSheet("color: #137333; font-weight: 600;")
+            fg = "#8BD8A4" if self._dark else "#137333"
+            self.oauth_status_lbl.setStyleSheet(f"color: {fg}; font-weight: 600; background: transparent;")
         else:
             self.oauth_status_lbl.setText(tr("settings.oauth_status_missing"))
-            self.oauth_status_lbl.setStyleSheet("color: #B45309; font-weight: 500;")
+            fg = "#FDBA74" if self._dark else "#B45309"
+            self.oauth_status_lbl.setStyleSheet(f"color: {fg}; font-weight: 500; background: transparent;")
 
     def _import_secret(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(

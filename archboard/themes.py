@@ -94,8 +94,8 @@ QTabBar::tab:hover:!selected {
     background-color: #CFD7E4;
 }
 QFrame#FloatingToolbar, QFrame#ContextBar, QFrame#TopPill {
-    background-color: rgba(246, 248, 251, 248);
-    border: 1px solid #C9D3E2;
+    background-color: #F6F8FB;
+    border: 1.5px solid #BFCBE0;
     border-radius: 26px;
 }
 QFrame#SideDrawer {
@@ -152,8 +152,9 @@ QPushButton#PrimaryBtn {
     background-color: #1A73E8;
     color: #FFFFFF;
     font-weight: 600;
-    padding: 9px 20px;
-    border-radius: 20px;
+    min-height: 36px;
+    padding: 0px 20px;
+    border-radius: 18px;
     border: none;
 }
 QPushButton#PrimaryBtn:hover {
@@ -163,8 +164,9 @@ QPushButton#SecondaryBtn {
     background-color: #E8EDF5;
     color: #1F242D;
     border: 1px solid #C9D3E2;
-    padding: 8px 16px;
-    border-radius: 20px;
+    min-height: 34px;
+    padding: 0px 16px;
+    border-radius: 17px;
 }
 QPushButton#SecondaryBtn:hover {
     background-color: #D0E1FC;
@@ -196,8 +198,8 @@ QSlider::handle:horizontal {
     border: 2px solid #F6F8FB;
     width: 14px;
     height: 14px;
-    margin: -6px 0;
-    border-radius: 9px;
+    margin: -7px 0;
+    border-radius: 7px;
 }
 QCheckBox {
     spacing: 8px;
@@ -233,14 +235,21 @@ QListWidget, QTreeWidget {
     border: 1px solid #C9D3E2;
     border-radius: 14px;
     padding: 6px;
+    outline: 0;
 }
 QListWidget::item {
-    padding: 6px 8px;
+    padding: 8px 10px;
     border-radius: 10px;
+    outline: 0;
 }
 QListWidget::item:selected, QTreeWidget::item:selected {
     background-color: #D0E1FC;
     color: #08306B;
+    outline: 0;
+}
+QLabel {
+    color: #1F242D;
+    background: transparent;
 }
 QLabel#SectionTitle {
     font-size: 16px;
@@ -249,6 +258,11 @@ QLabel#SectionTitle {
 }
 QLabel#MutedLabel {
     color: #555E6D;
+}
+QFrame#SettingsCard {
+    background-color: #F6F8FB;
+    border: 1px solid #C9D3E2;
+    border-radius: 16px;
 }
 QFrame#BoardCard {
     background-color: #F6F8FB;
@@ -307,8 +321,8 @@ QTabBar::tab:hover:!selected {
     background-color: #2C313A;
 }
 QFrame#FloatingToolbar, QFrame#ContextBar, QFrame#TopPill {
-    background-color: rgba(47, 52, 61, 248);
-    border: 1px solid #495160;
+    background-color: #2F343D;
+    border: 1.5px solid #4D5666;
     border-radius: 26px;
 }
 QFrame#SideDrawer {
@@ -365,8 +379,9 @@ QPushButton#PrimaryBtn {
     background-color: #3B82F6;
     color: #FFFFFF;
     font-weight: 600;
-    padding: 9px 20px;
-    border-radius: 20px;
+    min-height: 36px;
+    padding: 0px 20px;
+    border-radius: 18px;
     border: none;
 }
 QPushButton#PrimaryBtn:hover {
@@ -376,8 +391,9 @@ QPushButton#SecondaryBtn {
     background-color: #3A404B;
     color: #E8ECF2;
     border: 1px solid #495160;
-    padding: 8px 16px;
-    border-radius: 20px;
+    min-height: 34px;
+    padding: 0px 16px;
+    border-radius: 17px;
 }
 QPushButton#SecondaryBtn:hover {
     background-color: #1F4D7A;
@@ -409,8 +425,8 @@ QSlider::handle:horizontal {
     border: 2px solid #2F343D;
     width: 14px;
     height: 14px;
-    margin: -6px 0;
-    border-radius: 9px;
+    margin: -7px 0;
+    border-radius: 7px;
 }
 QCheckBox {
     spacing: 8px;
@@ -429,6 +445,7 @@ QCheckBox::indicator:checked {
 }
 QGroupBox {
     font-weight: 600;
+    color: #E8ECF2;
     border: 1px solid #495160;
     border-radius: 14px;
     margin-top: 10px;
@@ -446,14 +463,21 @@ QListWidget, QTreeWidget {
     border: 1px solid #495160;
     border-radius: 14px;
     padding: 6px;
+    outline: 0;
 }
 QListWidget::item {
-    padding: 6px 8px;
+    padding: 8px 10px;
     border-radius: 10px;
+    outline: 0;
 }
 QListWidget::item:selected, QTreeWidget::item:selected {
     background-color: #1F4D7A;
     color: #D2E8FF;
+    outline: 0;
+}
+QLabel {
+    color: #E8ECF2;
+    background: transparent;
 }
 QLabel#SectionTitle {
     font-size: 16px;
@@ -462,6 +486,11 @@ QLabel#SectionTitle {
 }
 QLabel#MutedLabel {
     color: #A6B0BF;
+}
+QFrame#SettingsCard {
+    background-color: #2F343D;
+    border: 1px solid #495160;
+    border-radius: 16px;
 }
 QFrame#BoardCard {
     background-color: #2F343D;

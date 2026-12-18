@@ -89,6 +89,13 @@ def test_material_widgets_and_tab_rename(qapp, tmp_path: Path, monkeypatch):
     st.btn_dec.click()
     assert st.value() == 18
 
+    from archboard.ui.material_widgets import MaterialSwitch
+
+    sw = MaterialSwitch(checked=True)
+    assert sw.isChecked() is True
+    sw.setChecked(False)
+    assert sw.isChecked() is False
+
     settings = AppSettings.load()
     win = MainWindow(settings)
     board_dir, _doc = create_board_package(tmp_path / "boards", "Initial Name")
@@ -98,11 +105,11 @@ def test_material_widgets_and_tab_rename(qapp, tmp_path: Path, monkeypatch):
     assert win.tabs.tabText(1) == "Villa Concept Rev2"
     assert tab.scene.document.name == "Villa Concept Rev2"
 
-    # Custom Material circular close button exists and closes tab cleanly
-    from PySide6.QtWidgets import QTabBar
-    holder = win.tabs.tabBar().tabButton(1, QTabBar.ButtonPosition.RightSide)
-    assert holder is not None and hasattr(holder, "_close_btn")
-    holder._close_btn.click()
+    # Custom MaterialTabStrip chip has aligned circular close button and inline '+' next to tabs
+    chip = win.tabs.tab_strip.tab_chip(1)
+    assert chip is not None and chip._close_btn is not None
+    assert win.tabs.tab_strip.btn_plus is not None
+    chip._close_btn.click()
     assert win.tabs.count() == 1
 
     # Re-open and delete local board directly from Home / MainWindow

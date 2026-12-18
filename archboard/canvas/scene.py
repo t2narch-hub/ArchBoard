@@ -57,6 +57,7 @@ class BoardScene(QGraphicsScene):
 
         self.undo_stack = QUndoStack(self)
         self.graphics_items: dict[str, BaseBoardGraphicsItem] = {}
+        self._connector_ids: set[str] = set()
         self._align_guides: list[tuple[str, float, float, float, str]] = []
 
         self.ruler = RulerGraphicsItem()
@@ -177,14 +178,18 @@ class BoardScene(QGraphicsScene):
         for gitem in list(self.graphics_items.values()):
             self.removeItem(gitem)
         self.graphics_items.clear()
+        self._connector_ids.clear()
 
         for model in self.document.active_items():
             gitem = create_graphics_item(model, self)
             self.graphics_items[model.id] = gitem
+            if isinstance(gitem, ConnectorGraphicsItem):
+                self._connector_ids.add(model.id)
             self.addItem(gitem)
 
         # Ensure connectors align to loaded anchor items
-        for gitem in self.graphics_items.values():
+        for cid in self._connector_ids:
+            gitem = self.graphics_items.get(cid)
             if isinstance(gitem, ConnectorGraphicsItem):
                 gitem.update_endpoints_from_anchors()
 
@@ -209,6 +214,8 @@ class BoardScene(QGraphicsScene):
             gitem = create_graphics_item(item, self)
             self.graphics_items[item.id] = gitem
             self.addItem(gitem)
+        if isinstance(gitem, ConnectorGraphicsItem):
+            self._connector_ids.add(item.id)
         self.update_connectors_for(item.id)
         if item.kind == "frame":
             self.frames_changed.emit()
@@ -217,6 +224,7 @@ class BoardScene(QGraphicsScene):
     def apply_item_delete(self, item_id: str) -> None:
         """Low-level tombstone deletion called by QUndoCommand."""
         model = self.document.mark_deleted(item_id)
+        self._connector_ids.discard(item_id)
         gitem = self.graphics_items.pop(item_id, None)
         if gitem is not None:
             self.removeItem(gitem)
@@ -252,7 +260,10 @@ class BoardScene(QGraphicsScene):
         self.undo_stack.push(ReplaceItemsCommand(self, removed_ids, added_items, text))
 
     def update_connectors_for(self, moved_item_id: str) -> None:
-        for gitem in self.graphics_items.values():
+        if not self._connector_ids:
+            return
+        for cid in self._connector_ids:
+            gitem = self.graphics_items.get(cid)
             if isinstance(gitem, ConnectorGraphicsItem):
                 if (
                     gitem.model.data.get("start_item_id") == moved_item_id

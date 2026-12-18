@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -17,6 +17,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSplitter,
+    QStyle,
+    QStyledItemDelegate,
     QVBoxLayout,
     QWidget,
 )
@@ -27,6 +29,112 @@ from archboard.i18n import tr
 from archboard.sync.drive_client import DriveClient, DriveEntry
 from archboard.sync.oauth import GoogleOAuthManager
 from archboard.ui.icons import make_tool_icon
+
+
+CARD_TITLE_ROLE = Qt.ItemDataRole.UserRole + 10
+CARD_BADGE_ROLE = Qt.ItemDataRole.UserRole + 11
+CARD_BADGE_KIND_ROLE = Qt.ItemDataRole.UserRole + 12
+
+
+class _BoardCardDelegate(QStyledItemDelegate):
+    """Paints HomeTab board/folder items as Material Design 3 rounded cards with zero Win32 focus box."""
+
+    def __init__(self, dark_mode: bool = False, parent=None) -> None:
+        super().__init__(parent)
+        self.dark_mode = dark_mode
+
+    def sizeHint(self, option, index) -> QSize:
+        return QSize(232, 198)
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+
+        rect = QRectF(option.rect).adjusted(5.0, 5.0, -5.0, -5.0)
+        if self.dark_mode:
+            card_bg = QColor("#283A52") if selected else (QColor("#38404E") if hovered else QColor("#323843"))
+            border_col = QColor("#8AB4F8") if selected else (QColor("#62728A") if hovered else QColor("#495160"))
+            title_col = QColor("#E8ECF2")
+        else:
+            card_bg = QColor("#E4EEFC") if selected else (QColor("#EDF2F9") if hovered else QColor("#FFFFFF"))
+            border_col = QColor("#1A73E8") if selected else (QColor("#A3B8D8") if hovered else QColor("#D2DCEB"))
+            title_col = QColor("#08306B") if selected else QColor("#1F242D")
+
+        border_w = 2.0 if selected else 1.0
+        painter.setBrush(QBrush(card_bg))
+        painter.setPen(QPen(border_col, border_w))
+        painter.drawRoundedRect(rect, 16.0, 16.0)
+
+        # Thumbnail area (rounded clipped rect)
+        thumb_rect = QRectF(rect.left() + 10.0, rect.top() + 10.0, rect.width() - 20.0, 118.0)
+        icon = index.data(Qt.ItemDataRole.DecorationRole)
+        if isinstance(icon, QIcon) and not icon.isNull():
+            pm = icon.pixmap(int(thumb_rect.width()), int(thumb_rect.height()))
+            if not pm.isNull():
+                clip = QPainterPath()
+                clip.addRoundedRect(thumb_rect, 10.0, 10.0)
+                painter.save()
+                painter.setClipPath(clip)
+                scaled = pm.scaled(
+                    int(thumb_rect.width()),
+                    int(thumb_rect.height()),
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                sx = (scaled.width() - int(thumb_rect.width())) // 2
+                sy = (scaled.height() - int(thumb_rect.height())) // 2
+                painter.drawPixmap(thumb_rect.toRect(), scaled, scaled.rect().adjusted(sx, sy, -sx, -sy))
+                painter.restore()
+
+        thumb_border = QColor("#495160") if self.dark_mode else QColor("#CFD9E7")
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(thumb_border, 1.0))
+        painter.drawRoundedRect(thumb_rect, 10.0, 10.0)
+
+        # Board / Folder title (clean 1-line elided)
+        title = str(index.data(CARD_TITLE_ROLE) or index.data(Qt.ItemDataRole.DisplayRole) or "").split("\n")[0]
+        title_font = QFont(option.font)
+        title_font.setPointSize(10)
+        title_font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(title_font)
+        painter.setPen(title_col)
+        title_rect = QRectF(rect.left() + 12.0, thumb_rect.bottom() + 8.0, rect.width() - 24.0, 22.0)
+        elided = QFontMetrics(title_font).elidedText(title, Qt.TextElideMode.ElideRight, int(title_rect.width()))
+        painter.drawText(title_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
+
+        # Material 3 source pill badge ("Local", "Google Drive", "Folder")
+        badge_text = str(index.data(CARD_BADGE_ROLE) or "")
+        badge_kind = str(index.data(CARD_BADGE_KIND_ROLE) or "local")
+        if badge_text:
+            badge_font = QFont(option.font)
+            badge_font.setPointSize(8)
+            badge_font.setWeight(QFont.Weight.DemiBold)
+            painter.setFont(badge_font)
+            fm = QFontMetrics(badge_font)
+            tw = fm.horizontalAdvance(badge_text)
+            pill_w = min(rect.width() - 24.0, float(tw + 18))
+            pill_h = 20.0
+            pill_rect = QRectF(rect.left() + 12.0, title_rect.bottom() + 4.0, pill_w, pill_h)
+            if badge_kind == "drive":
+                pbg = QColor("#1F4D7A") if self.dark_mode else QColor("#D3E3FD")
+                pfg = QColor("#C2E7FF") if self.dark_mode else QColor("#0B57D0")
+            elif badge_kind == "folder":
+                pbg = QColor("#3A3554") if self.dark_mode else QColor("#E8E4FA")
+                pfg = QColor("#C4B5FD") if self.dark_mode else QColor("#5B21B6")
+            else:
+                pbg = QColor("#3E4552") if self.dark_mode else QColor("#E5EBF3")
+                pfg = QColor("#CBD5E1") if self.dark_mode else QColor("#475569")
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(pbg))
+            painter.drawRoundedRect(pill_rect, 10.0, 10.0)
+            painter.setPen(pfg)
+            painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, badge_text)
+
+        painter.restore()
 
 
 class HomeTab(QWidget):
@@ -65,7 +173,7 @@ class HomeTab(QWidget):
 
         # Header bar
         header = QHBoxLayout()
-        header.setSpacing(12)
+        header.setSpacing(10)
         logo_path = get_resource_path("assets/app_icon.png")
         if logo_path.is_file():
             lbl_logo = QLabel()
@@ -79,7 +187,7 @@ class HomeTab(QWidget):
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
         self.lbl_title = QLabel(tr("home.welcome"))
-        self.lbl_title.setStyleSheet("font-size: 22px; font-weight: 700;")
+        self.lbl_title.setStyleSheet("font-size: 22px; font-weight: 700; background: transparent;")
         self.lbl_sub = QLabel(tr("home.subtitle"))
         self.lbl_sub.setObjectName("MutedLabel")
         title_box.addWidget(self.lbl_title)
@@ -88,24 +196,28 @@ class HomeTab(QWidget):
 
         self.btn_new_local = QPushButton(tr("home.new_local"))
         self.btn_new_local.setObjectName("PrimaryBtn")
+        self.btn_new_local.setFixedHeight(38)
         self.btn_new_local.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_new_local.clicked.connect(self.new_local_board_requested.emit)
         header.addWidget(self.btn_new_local)
 
         self.btn_new_drive = QPushButton(tr("home.new_drive"))
         self.btn_new_drive.setObjectName("SecondaryBtn")
+        self.btn_new_drive.setFixedHeight(36)
         self.btn_new_drive.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_new_drive.clicked.connect(self._create_drive_board_here)
         header.addWidget(self.btn_new_drive)
 
         self.btn_open_local = QPushButton(tr("home.open_local"))
         self.btn_open_local.setObjectName("SecondaryBtn")
+        self.btn_open_local.setFixedHeight(36)
         self.btn_open_local.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_open_local.clicked.connect(self.open_local_picker_requested.emit)
         header.addWidget(self.btn_open_local)
 
         self.btn_settings = QPushButton(tr("home.settings"))
         self.btn_settings.setObjectName("SecondaryBtn")
+        self.btn_settings.setFixedHeight(36)
         self.btn_settings.setIcon(make_tool_icon("settings", dark_mode=self._dark_mode, size=18))
         self.btn_settings.setIconSize(QSize(18, 18))
         self.btn_settings.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -127,12 +239,13 @@ class HomeTab(QWidget):
 
         self.nav_list = QListWidget()
         self.nav_list.setIconSize(QSize(18, 18))
+        self.nav_list.setSpacing(3)
         self.nav_list.currentItemChanged.connect(self._on_nav_changed)
         sb_lay.addWidget(self.nav_list, 1)
 
         # Google Drive Account Card
         self.account_card = QFrame()
-        self.account_card.setObjectName("BoardCard")
+        self.account_card.setObjectName("SettingsCard")
         ac_lay = QVBoxLayout(self.account_card)
         ac_lay.setContentsMargins(14, 12, 14, 12)
         ac_lay.setSpacing(8)
@@ -142,12 +255,14 @@ class HomeTab(QWidget):
 
         self.btn_connect = QPushButton(tr("home.connect_drive"))
         self.btn_connect.setObjectName("PrimaryBtn")
+        self.btn_connect.setFixedHeight(38)
         self.btn_connect.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_connect.clicked.connect(self.connect_drive_requested.emit)
         ac_lay.addWidget(self.btn_connect)
 
         self.btn_disconnect = QPushButton(tr("home.disconnect_drive"))
         self.btn_disconnect.setObjectName("SecondaryBtn")
+        self.btn_disconnect.setFixedHeight(36)
         self.btn_disconnect.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_disconnect.clicked.connect(self.disconnect_drive_requested.emit)
         ac_lay.addWidget(self.btn_disconnect)
@@ -162,8 +277,11 @@ class HomeTab(QWidget):
         c_lay.setSpacing(10)
 
         bar = QHBoxLayout()
+        bar.setSpacing(8)
         self.btn_up = QPushButton("Up")
         self.btn_up.setObjectName("SecondaryBtn")
+        self.btn_up.setFixedHeight(36)
+        self.btn_up.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_up.clicked.connect(self._drive_go_up)
         bar.addWidget(self.btn_up)
 
@@ -173,12 +291,16 @@ class HomeTab(QWidget):
 
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText(tr("home.search_placeholder"))
-        self.search_edit.setMaximumWidth(250)
+        self.search_edit.setFixedHeight(36)
+        self.search_edit.setMinimumWidth(220)
+        self.search_edit.setMaximumWidth(280)
+        self.search_edit.setStyleSheet("QLineEdit { border-radius: 18px; padding: 0px 14px; }")
         self.search_edit.returnPressed.connect(self.refresh_view)
         bar.addWidget(self.search_edit)
 
         self.btn_delete = QPushButton(tr("ctx.delete"))
         self.btn_delete.setObjectName("SecondaryBtn")
+        self.btn_delete.setFixedHeight(36)
         self.btn_delete.setIcon(make_tool_icon("delete", dark_mode=self._dark_mode, size=17))
         self.btn_delete.setIconSize(QSize(17, 17))
         self.btn_delete.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -188,16 +310,22 @@ class HomeTab(QWidget):
 
         self.btn_new_folder = QPushButton(tr("home.new_folder"))
         self.btn_new_folder.setObjectName("SecondaryBtn")
+        self.btn_new_folder.setFixedHeight(36)
+        self.btn_new_folder.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_new_folder.clicked.connect(self._create_drive_folder_here)
         bar.addWidget(self.btn_new_folder)
 
         self.btn_pin_folder = QPushButton(tr("home.pin_folder"))
         self.btn_pin_folder.setObjectName("SecondaryBtn")
+        self.btn_pin_folder.setFixedHeight(36)
+        self.btn_pin_folder.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_pin_folder.clicked.connect(self._pin_current_drive_folder)
         bar.addWidget(self.btn_pin_folder)
 
         self.btn_refresh = QPushButton(tr("home.refresh"))
         self.btn_refresh.setObjectName("SecondaryBtn")
+        self.btn_refresh.setFixedHeight(36)
+        self.btn_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_refresh.clicked.connect(self.refresh_view)
         bar.addWidget(self.btn_refresh)
         c_lay.addLayout(bar)
@@ -209,11 +337,15 @@ class HomeTab(QWidget):
 
         self.grid_list = QListWidget()
         self.grid_list.setViewMode(QListWidget.ViewMode.IconMode)
-        self.grid_list.setIconSize(QSize(196, 124))
-        self.grid_list.setGridSize(QSize(230, 184))
+        self.grid_list.setIconSize(QSize(202, 118))
+        self.grid_list.setGridSize(QSize(242, 206))
         self.grid_list.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.grid_list.setMovement(QListWidget.Movement.Static)
         self.grid_list.setWordWrap(True)
-        self.grid_list.setSpacing(12)
+        self.grid_list.setSpacing(6)
+        self.grid_list.setMouseTracking(True)
+        self._card_delegate = _BoardCardDelegate(dark_mode=self._dark_mode, parent=self.grid_list)
+        self.grid_list.setItemDelegate(self._card_delegate)
         self.grid_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.grid_list.customContextMenuRequested.connect(self._open_card_context_menu)
         self.grid_list.itemSelectionChanged.connect(self._on_grid_selection_changed)
@@ -303,28 +435,29 @@ class HomeTab(QWidget):
         if thumb_path and thumb_path.is_file():
             pm = QPixmap(str(thumb_path))
             if not pm.isNull():
-                return QIcon(
-                    pm.scaled(196, 124, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-                )
-        pm = QPixmap(196, 124)
-        pm.fill(Qt.GlobalColor.transparent)
+                return QIcon(pm)
+        pm = QPixmap(202, 118)
+        if self._dark_mode:
+            bg = QColor("#2B313B") if badge == "folder" else QColor("#262B33")
+        else:
+            bg = QColor("#E5EDF8") if badge == "folder" else QColor("#EEF2F8")
+        pm.fill(bg)
         p = QPainter(pm)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        if self._dark_mode:
-            bg = QColor("#353C49") if badge == "folder" else QColor("#323741")
-            border = QColor("#8AB4F8") if badge == "drive" else QColor("#495160")
-        else:
-            bg = QColor("#E1EAF7") if badge == "folder" else QColor("#EAEFF6")
-            border = QColor("#1A73E8") if badge == "drive" else QColor("#C9D3E2")
-        p.setBrush(QBrush(bg))
-        p.setPen(QPen(border, 1.4))
-        p.drawRoundedRect(4, 4, 188, 116, 12, 12)
-
         icon_name = "folder" if badge == "folder" else ("cloud" if badge == "drive" else "board")
-        glyph_pm = make_tool_icon(icon_name, dark_mode=self._dark_mode, size=42).pixmap(42, 42)
-        p.drawPixmap((196 - 42) // 2, (124 - 42) // 2, glyph_pm)
+        icon_col = "#8AB4F8" if (self._dark_mode and badge == "drive") else ("#1A73E8" if (not self._dark_mode and badge == "drive") else None)
+        glyph_pm = make_tool_icon(icon_name, dark_mode=self._dark_mode, size=40, color_override=icon_col).pixmap(40, 40)
+        p.drawPixmap((202 - 40) // 2, (118 - 40) // 2, glyph_pm)
         p.end()
         return QIcon(pm)
+
+    def _add_card_item(self, icon: QIcon, title: str, badge_text: str, badge_kind: str, user_data) -> None:
+        it = QListWidgetItem(icon, title)
+        it.setData(Qt.ItemDataRole.UserRole, user_data)
+        it.setData(CARD_TITLE_ROLE, title)
+        it.setData(CARD_BADGE_ROLE, badge_text)
+        it.setData(CARD_BADGE_KIND_ROLE, badge_kind)
+        self.grid_list.addItem(it)
 
     def _populate_recent(self) -> None:
         query = self.search_edit.text().strip().lower()
@@ -337,9 +470,8 @@ class HomeTab(QWidget):
             src = rec.get("source", "local")
             thumb = Path(rec["thumbnail_path"]) if rec.get("thumbnail_path") else None
             tag = tr("home.source_drive") if src == "drive" else tr("home.source_local")
-            it = QListWidgetItem(self._make_card_icon(thumb, "drive" if src == "drive" else "local"), f"{name}\n[{tag}]")
-            it.setData(Qt.ItemDataRole.UserRole, ("recent", rec))
-            self.grid_list.addItem(it)
+            kind = "drive" if src == "drive" else "local"
+            self._add_card_item(self._make_card_icon(thumb, kind), name, tag, kind, ("recent", rec))
             shown += 1
         self.info_banner.setText("" if shown else tr("home.no_recent"))
 
@@ -355,9 +487,9 @@ class HomeTab(QWidget):
                 if query and query not in name.lower():
                     continue
                 thumb = child / THUMBNAIL_NAME
-                it = QListWidgetItem(self._make_card_icon(thumb, "local"), f"{name}\n[Local]")
-                it.setData(Qt.ItemDataRole.UserRole, ("local_board", child))
-                self.grid_list.addItem(it)
+                self._add_card_item(
+                    self._make_card_icon(thumb, "local"), name, tr("home.source_local"), "local", ("local_board", child)
+                )
                 shown += 1
         self.info_banner.setText("" if shown else tr("home.no_recent"))
 
@@ -390,15 +522,17 @@ class HomeTab(QWidget):
             for e in entries:
                 if e.is_board:
                     cached_thumb = self.settings.cache_dir / e.file_id / THUMBNAIL_NAME
-                    it = QListWidgetItem(
+                    self._add_card_item(
                         self._make_card_icon(cached_thumb, "drive"),
-                        f"{e.display_name}\n[Google Drive]",
+                        e.display_name,
+                        tr("home.source_drive"),
+                        "drive",
+                        ("drive_board", e),
                     )
-                    it.setData(Qt.ItemDataRole.UserRole, ("drive_board", e))
                 else:
-                    it = QListWidgetItem(self._make_card_icon(None, "folder"), e.name)
-                    it.setData(Qt.ItemDataRole.UserRole, ("drive_folder", e))
-                self.grid_list.addItem(it)
+                    self._add_card_item(
+                        self._make_card_icon(None, "folder"), e.name, "Folder", "folder", ("drive_folder", e)
+                    )
         except Exception as exc:
             self.info_banner.setText(str(exc))
 
@@ -516,10 +650,12 @@ class HomeTab(QWidget):
 
     def apply_theme(self, dark_mode: bool) -> None:
         self._dark_mode = dark_mode
+        self._card_delegate.dark_mode = dark_mode
         self.btn_settings.setIcon(make_tool_icon("settings", dark_mode=dark_mode, size=18))
         self.btn_delete.setIcon(make_tool_icon("delete", dark_mode=dark_mode, size=17))
         self._rebuild_nav()
         self.refresh_view()
+        self.grid_list.viewport().update()
 
     def retranslate(self) -> None:
         self.lbl_title.setText(tr("home.welcome"))
