@@ -62,6 +62,16 @@ class HomeTab(QWidget):
 
         # Header bar
         header = QHBoxLayout()
+        from archboard.config import get_resource_path
+        logo_path = get_resource_path("assets/app_icon.png")
+        if logo_path.is_file():
+            lbl_logo = QLabel()
+            lbl_logo.setPixmap(
+                QPixmap(str(logo_path)).scaled(
+                    46, 46, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                )
+            )
+            header.addWidget(lbl_logo)
         title_box = QVBoxLayout()
         self.lbl_title = QLabel(tr("home.welcome"))
         self.lbl_title.setStyleSheet("font-size: 22px; font-weight: 700;")
