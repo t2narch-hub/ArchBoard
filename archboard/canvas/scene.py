@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QUndoStack
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QUndoStack
 from PySide6.QtWidgets import QGraphicsScene
 
 from archboard.canvas.items import (
@@ -57,6 +57,7 @@ class BoardScene(QGraphicsScene):
 
         self.undo_stack = QUndoStack(self)
         self.graphics_items: dict[str, BaseBoardGraphicsItem] = {}
+        self._align_guides: list[tuple[str, float, float, float, str]] = []
 
         self.ruler = RulerGraphicsItem()
         self.ruler.setVisible(False)
@@ -64,6 +65,106 @@ class BoardScene(QGraphicsScene):
 
         self.selectionChanged.connect(self._emit_selection_changed)
         self.rebuild_from_document()
+
+    def set_alignment_guides(self, guides: list[tuple[str, float, float, float, str]]) -> None:
+        self._align_guides = guides
+        self.update()
+
+    def clear_alignment_guides(self) -> None:
+        if self._align_guides:
+            self._align_guides = []
+            self.update()
+
+    def compute_alignment_snap(
+        self,
+        moving_ids: set[str],
+        proposed_rect: QRectF,
+        threshold: float = 8.0,
+    ) -> tuple[float, float, list[tuple[str, float, float, float, str]]]:
+        """Compute outer-edge and horizontal/vertical center-line snap deltas and guide lines.
+
+        Aligns strictly against:
+        - Outer bounding box edges (left, right, top, bottom)
+        - Horizontal & vertical center lines (centerX, centerY)
+        """
+        ml, mt = proposed_rect.left(), proposed_rect.top()
+        mr, mb = proposed_rect.right(), proposed_rect.bottom()
+        mcx, mcy = proposed_rect.center().x(), proposed_rect.center().y()
+
+        best_dx_abs = threshold + 1.0
+        best_dx = 0.0
+        best_x_guide: tuple[str, float, float, float, str] | None = None
+
+        best_dy_abs = threshold + 1.0
+        best_dy = 0.0
+        best_y_guide: tuple[str, float, float, float, str] | None = None
+
+        margin = 28.0
+        for iid, gitem in self.graphics_items.items():
+            if iid in moving_ids or gitem.model.deleted or gitem.model.kind == "connector":
+                continue
+            b = gitem.model.bounding_rect()
+            ol, ot, or_, ob = b[0], b[1], b[2], b[3]
+            ocx = (ol + or_) * 0.5
+            ocy = (ot + ob) * 0.5
+
+            # Vertical guide lines (X alignment: outer edges + vertical center line)
+            x_candidates = (
+                (ml, ol, "edge"),
+                (ml, or_, "edge"),
+                (mr, or_, "edge"),
+                (mr, ol, "edge"),
+                (mcx, ocx, "center"),
+            )
+            for cur_x, tgt_x, kind in x_candidates:
+                diff = tgt_x - cur_x
+                ad = abs(diff)
+                if ad <= threshold and ad < best_dx_abs:
+                    best_dx_abs = ad
+                    best_dx = diff
+                    best_x_guide = ("v", tgt_x, min(mt, ot) - margin, max(mb, ob) + margin, kind)
+
+            # Horizontal guide lines (Y alignment: outer edges + horizontal center line)
+            y_candidates = (
+                (mt, ot, "edge"),
+                (mt, ob, "edge"),
+                (mb, ob, "edge"),
+                (mb, ot, "edge"),
+                (mcy, ocy, "center"),
+            )
+            for cur_y, tgt_y, kind in y_candidates:
+                diff = tgt_y - cur_y
+                ad = abs(diff)
+                if ad <= threshold and ad < best_dy_abs:
+                    best_dy_abs = ad
+                    best_dy = diff
+                    best_y_guide = ("h", tgt_y, min(ml, ol) - margin, max(mr, or_) + margin, kind)
+
+        guides: list[tuple[str, float, float, float, str]] = []
+        if best_x_guide is not None:
+            guides.append(best_x_guide)
+        if best_y_guide is not None:
+            guides.append(best_y_guide)
+        return best_dx, best_dy, guides
+
+    def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
+        super().drawForeground(painter, rect)
+        if not self._align_guides:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        for orient, coord, span_a, span_b, kind in self._align_guides:
+            if kind == "center":
+                pen = QPen(QColor("#1A73E8"), 1.5, Qt.PenStyle.DashLine)
+            else:
+                pen = QPen(QColor("#E91E63"), 1.5, Qt.PenStyle.SolidLine)
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            if orient == "v":
+                painter.drawLine(QPointF(coord, span_a), QPointF(coord, span_b))
+            else:
+                painter.drawLine(QPointF(span_a, coord), QPointF(span_b, coord))
+        painter.restore()
 
     def _emit_selection_changed(self) -> None:
         self.selection_changed_custom.emit(self.selected_board_items())

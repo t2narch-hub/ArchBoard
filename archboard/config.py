@@ -59,7 +59,7 @@ class PinnedDriveFolder:
 
 @dataclass
 class AppSettings:
-    language: str = "vi"  # "vi" or "en"
+    language: str = "en"  # "en" (default) or "vi"
     theme: str = "light"  # "light" or "dark"
     default_canvas_bg: str = "dot_grid"  # plain, dot_grid, square_grid, warm_paper, dark_blueprint
     auto_sync_enabled: bool = True

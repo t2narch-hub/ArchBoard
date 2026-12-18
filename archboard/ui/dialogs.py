@@ -1,4 +1,4 @@
-"""Export Dialog, Conflict Resolution Dialog, Settings & OAuth Wizard, and Drive Folder Picker."""
+"""Material Design 3 Dialogs: ExportDialog, ConflictResolutionDialog, SettingsDialog, and DriveFolderPickerDialog."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
-    QComboBox,
     QDialog,
     QFileDialog,
     QFormLayout,
@@ -22,7 +21,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QRadioButton,
-    QSpinBox,
     QTabWidget,
     QTextEdit,
     QVBoxLayout,
@@ -35,6 +33,8 @@ from archboard.i18n import tr
 from archboard.sync.drive_client import DriveClient, DriveEntry
 from archboard.sync.oauth import GoogleOAuthManager, OAuthConfigurationError
 from archboard.themes import CANVAS_BACKGROUNDS
+from archboard.ui.icons import make_bg_chip_icon, make_tool_icon
+from archboard.ui.material_widgets import MaterialDropdown, MaterialStepper
 
 
 class ExportDialog(QDialog):
@@ -44,17 +44,17 @@ class ExportDialog(QDialog):
         self,
         doc: BoardDocument,
         has_selection: bool,
+        dark_mode: bool = False,
         parent=None,
     ) -> None:
         super().__init__(parent)
         self.doc = doc
         self.setWindowTitle(tr("export.title"))
-        self.resize(520, 500)
+        self.resize(540, 520)
 
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
 
-        # Format group
         fmt_box = QGroupBox(tr("export.format"))
         fmt_lay = QVBoxLayout(fmt_box)
         self.fmt_group = QButtonGroup(self)
@@ -68,7 +68,6 @@ class ExportDialog(QDialog):
             rb.toggled.connect(self._update_controls)
         layout.addWidget(fmt_box)
 
-        # Scope group (All / Current Viewport / Frames / Selection)
         self.scope_box = QGroupBox(tr("export.scope"))
         scope_lay = QVBoxLayout(self.scope_box)
         self.scope_group = QButtonGroup(self)
@@ -97,10 +96,10 @@ class ExportDialog(QDialog):
         scope_lay.addWidget(self.frame_list)
         layout.addWidget(self.scope_box)
 
-        # Options row
         opt_row = QHBoxLayout()
         self.scale_lbl = QLabel(tr("export.scale"))
-        self.scale_combo = QComboBox()
+        self.scale_combo = MaterialDropdown(pill_style=False, dark_mode=dark_mode)
+        self.scale_combo.setMinimumWidth(140)
         for label, val in (("1x", 1.0), ("2x (HD)", 2.0), ("3x (Ultra)", 3.0), ("4x (Print)", 4.0)):
             self.scale_combo.addItem(label, val)
         self.scale_combo.setCurrentIndex(1)
@@ -112,7 +111,6 @@ class ExportDialog(QDialog):
         opt_row.addWidget(self.bg_cb)
         layout.addLayout(opt_row)
 
-        # Buttons
         btn_row = QHBoxLayout()
         btn_row.addStretch()
         btn_cancel = QPushButton(tr("common.cancel"))
@@ -174,7 +172,7 @@ class ConflictResolutionDialog(QDialog):
     def __init__(self, local_doc: BoardDocument, remote_doc: BoardDocument, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle(tr("conflict.title"))
-        self.resize(540, 310)
+        self.resize(560, 320)
         self.choice: str = "cancel"
 
         layout = QVBoxLayout(self)
@@ -219,64 +217,76 @@ class ConflictResolutionDialog(QDialog):
 
 
 class SettingsDialog(QDialog):
-    """App settings dialog with Language/Theme/Sync and Google OAuth2 client_secret.json wizard."""
+    """Material 3 Settings dialog using MaterialDropdown, MaterialStepper, and OAuth2 setup wizard."""
 
     def __init__(self, settings: AppSettings, oauth: GoogleOAuthManager, parent=None) -> None:
         super().__init__(parent)
         self.settings = settings
         self.oauth = oauth
+        dark = settings.theme == "dark"
         self.setWindowTitle(tr("settings.title"))
-        self.resize(580, 440)
+        self.resize(600, 460)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(14)
+
         tabs = QTabWidget()
         layout.addWidget(tabs, 1)
 
         # Tab 1: General
         gen_widget = QWidget()
         form = QFormLayout(gen_widget)
-        form.setSpacing(12)
+        form.setContentsMargins(16, 18, 16, 16)
+        form.setSpacing(14)
 
-        self.lang_combo = QComboBox()
+        self.lang_combo = MaterialDropdown(pill_style=False, dark_mode=dark)
+        self.lang_combo.setMinimumWidth(240)
+        self.lang_combo.addItem("English (Default)", "en")
         self.lang_combo.addItem("Tiếng Việt", "vi")
-        self.lang_combo.addItem("English", "en")
-        self.lang_combo.setCurrentIndex(0 if settings.language == "vi" else 1)
+        self.lang_combo.setCurrentIndex(0 if settings.language == "en" else 1)
         form.addRow(tr("settings.lang_label"), self.lang_combo)
 
-        self.theme_combo = QComboBox()
-        self.theme_combo.addItem("Light Mode", "light")
-        self.theme_combo.addItem("Dark Mode", "dark")
+        self.theme_combo = MaterialDropdown(pill_style=False, dark_mode=dark)
+        self.theme_combo.setMinimumWidth(240)
+        self.theme_combo.addItem("Light Mode (Soft Gray)", "light")
+        self.theme_combo.addItem("Dark Mode (DarkGrey)", "dark")
         self.theme_combo.setCurrentIndex(0 if settings.theme == "light" else 1)
         form.addRow(tr("settings.theme_label"), self.theme_combo)
 
-        self.bg_combo = QComboBox()
+        self.bg_combo = MaterialDropdown(pill_style=False, dark_mode=dark)
+        self.bg_combo.setMinimumWidth(240)
         for key in CANVAS_BACKGROUNDS:
-            self.bg_combo.addItem(tr(f"bg.{key}"), key)
+            self.bg_combo.addItem(tr(f"bg.{key}"), key, icon=make_bg_chip_icon(key, size=18))
         idx = self.bg_combo.findData(settings.default_canvas_bg)
         if idx >= 0:
             self.bg_combo.setCurrentIndex(idx)
         form.addRow(tr("settings.bg_label"), self.bg_combo)
 
         sync_row = QHBoxLayout()
+        sync_row.setSpacing(12)
         self.autosync_cb = QCheckBox()
         self.autosync_cb.setChecked(settings.auto_sync_enabled)
-        self.debounce_spin = QSpinBox()
-        self.debounce_spin.setRange(2, 60)
-        self.debounce_spin.setValue(settings.auto_sync_debounce_sec)
+        self.debounce_stepper = MaterialStepper(
+            minimum=2, maximum=60, step=1, value=settings.auto_sync_debounce_sec, suffix=" s", dark_mode=dark
+        )
         sync_row.addWidget(self.autosync_cb)
-        sync_row.addWidget(self.debounce_spin)
+        sync_row.addWidget(self.debounce_stepper)
         sync_row.addStretch()
         form.addRow(tr("settings.autosync"), sync_row)
 
         self.drive_root_edit = QLineEdit(settings.default_drive_root_name)
+        self.drive_root_edit.setMinimumWidth(240)
         form.addRow(tr("settings.drive_root"), self.drive_root_edit)
 
-        tabs.addTab(gen_widget, tr("settings.general"))
+        # Escape '&' -> '&&' so Qt never hides '&' as a keyboard mnemonic!
+        tabs.addTab(gen_widget, tr("settings.general").replace("&", "&&"))
 
         # Tab 2: Google Drive OAuth2 Setup
         drive_widget = QWidget()
         dlay = QVBoxLayout(drive_widget)
-        dlay.setSpacing(10)
+        dlay.setContentsMargins(16, 16, 16, 16)
+        dlay.setSpacing(12)
 
         self.oauth_status_lbl = QLabel()
         self.oauth_status_lbl.setWordWrap(True)
@@ -295,10 +305,9 @@ class SettingsDialog(QDialog):
         guide.setPlainText(tr("settings.oauth_guide"))
         dlay.addWidget(guide, 1)
 
-        tabs.addTab(drive_widget, tr("settings.drive"))
+        tabs.addTab(drive_widget, tr("settings.drive").replace("&", "&&"))
         self._refresh_oauth_status()
 
-        # Footer buttons
         btn_row = QHBoxLayout()
         btn_row.addStretch()
         btn_cancel = QPushButton(tr("common.cancel"))
@@ -315,9 +324,11 @@ class SettingsDialog(QDialog):
     def _refresh_oauth_status(self) -> None:
         secret = self.oauth.client_secret_path()
         if secret:
-            self.oauth_status_lbl.setText(f"✅ {tr('settings.oauth_status_ok', path=str(secret))}")
+            self.oauth_status_lbl.setText(tr("settings.oauth_status_ok", path=str(secret)))
+            self.oauth_status_lbl.setStyleSheet("color: #137333; font-weight: 600;")
         else:
-            self.oauth_status_lbl.setText(f"⚠️ {tr('settings.oauth_status_missing')}")
+            self.oauth_status_lbl.setText(tr("settings.oauth_status_missing"))
+            self.oauth_status_lbl.setStyleSheet("color: #B45309; font-weight: 500;")
 
     def _import_secret(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(
@@ -336,7 +347,7 @@ class SettingsDialog(QDialog):
         self.settings.theme = str(self.theme_combo.currentData())
         self.settings.default_canvas_bg = str(self.bg_combo.currentData())
         self.settings.auto_sync_enabled = self.autosync_cb.isChecked()
-        self.settings.auto_sync_debounce_sec = self.debounce_spin.value()
+        self.settings.auto_sync_debounce_sec = self.debounce_stepper.value()
         self.settings.default_drive_root_name = self.drive_root_edit.text().strip() or "ArchBoard"
         self.settings.save()
         self.accept()
@@ -373,7 +384,7 @@ class DriveFolderPickerDialog(QDialog):
         btn_shared.clicked.connect(self._go_shared)
         nav_row.addWidget(btn_shared)
 
-        btn_up = QPushButton("↑ Up")
+        btn_up = QPushButton("Up")
         btn_up.setObjectName("SecondaryBtn")
         btn_up.clicked.connect(self._go_up)
         nav_row.addWidget(btn_up)
@@ -452,6 +463,7 @@ class DriveFolderPickerDialog(QDialog):
     def _reload(self) -> None:
         self.path_lbl.setText(" / ".join(name for _, name in self._stack))
         self.list_widget.clear()
+        folder_icon = make_tool_icon("folder", dark_mode=False, size=18)
         try:
             is_shared_root = self._shared_mode and len(self._stack) == 1
             entries = self.drive_client.list_folder(
@@ -460,7 +472,7 @@ class DriveFolderPickerDialog(QDialog):
             for e in entries:
                 if e.is_board:
                     continue
-                it = QListWidgetItem(f"📁  {e.name}")
+                it = QListWidgetItem(folder_icon, e.name)
                 it.setData(Qt.ItemDataRole.UserRole, e)
                 self.list_widget.addItem(it)
         except Exception as exc:

@@ -36,11 +36,21 @@ jobs:
         run: pytest -v
 
       - name: Build single-file ArchBoard.exe
+        shell: pwsh
+        env:
+          GOOGLE_CLIENT_SECRET_JSON: ${{ secrets.GOOGLE_CLIENT_SECRET_JSON }}
         run: |
+          $extraArgs = @()
+          if ($env:GOOGLE_CLIENT_SECRET_JSON) {
+            Set-Content -Path "client_secret.json" -Value $env:GOOGLE_CLIENT_SECRET_JSON -Encoding UTF8
+            $extraArgs += @("--add-data", "client_secret.json;.")
+            Write-Host "Bundling GOOGLE_CLIENT_SECRET_JSON for 1-click Google Drive login."
+          }
           python -m PyInstaller --noconfirm --clean --onefile --windowed --distpath "." `
             --name "ArchBoard" `
             --icon "assets\app_icon.ico" `
             --add-data "assets;assets" `
+            @extraArgs `
             --exclude-module PySide6.QtWebEngineCore `
             --exclude-module PySide6.QtWebEngineWidgets `
             --exclude-module PySide6.QtWebEngineQuick `
@@ -72,6 +82,7 @@ jobs:
             --exclude-module pymupdf4llm `
             --exclude-module tkinter `
             main.py
+          if (Test-Path "client_secret.json") { Remove-Item "client_secret.json" -Force }
 
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4

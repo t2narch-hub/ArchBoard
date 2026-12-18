@@ -98,6 +98,10 @@ class BaseBoardGraphicsItem(QGraphicsObject):
         self._drag_start_scene: QPointF | None = None
         self._before_snapshot: BoardItem | None = None
         self._frame_children_before: list[tuple[str, BoardItem, QPointF]] = []
+        self._drag_group: list[tuple["BaseBoardGraphicsItem", BoardItem, QPointF]] = []
+        self._ctrl_dup_armed: bool = False
+        self._ctrl_dup_sources: list[BoardItem] = []
+        self._ctrl_dup_active: list[tuple["BaseBoardGraphicsItem", BoardItem, QPointF]] = []
         self._crop_mode: bool = False
 
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
@@ -204,6 +208,19 @@ class BaseBoardGraphicsItem(QGraphicsObject):
             self.setCursor(Qt.CursorShape.ArrowCursor)
         super().hoverMoveEvent(event)
 
+    def _view_snap_threshold(self) -> float:
+        views = self.board_scene.views()
+        zoom = float(views[0].transform().m11()) if views else 1.0
+        return 8.5 / max(0.15, zoom)
+
+    def _combined_bounding_rect(self, models: list[BoardItem], dx: float, dy: float) -> QRectF:
+        rects = [m.bounding_rect() for m in models]
+        min_x = min(r[0] for r in rects) + dx
+        min_y = min(r[1] for r in rects) + dy
+        max_x = max(r[2] for r in rects) + dx
+        max_y = max(r[3] for r in rects) + dy
+        return QRectF(min_x, min_y, max(1.0, max_x - min_x), max(1.0, max_y - min_y))
+
     def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             h = self._hit_handle(event.pos())
@@ -213,39 +230,128 @@ class BaseBoardGraphicsItem(QGraphicsObject):
                 self._before_snapshot = copy.deepcopy(self.model)
                 event.accept()
                 return
+
             if not self.model.locked:
-                self._before_snapshot = copy.deepcopy(self.model)
+                ctrl_held = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+                if ctrl_held:
+                    # Arm Ctrl+Drag Duplicate (if released <4px, fall back to Ctrl+Click multi-select!)
+                    self._ctrl_dup_armed = True
+                    self._ctrl_dup_active = []
+                    self._drag_start_scene = event.scenePos()
+                    selected = [g for g in self.board_scene.selected_board_items() if not g.model.locked]
+                    if self.isSelected() and selected:
+                        self._ctrl_dup_sources = [copy.deepcopy(g.model) for g in selected]
+                    else:
+                        self._ctrl_dup_sources = [copy.deepcopy(self.model)]
+                    event.accept()
+                    return
+
+                super().mousePressEvent(event)
                 self._drag_start_scene = event.scenePos()
-                if self.model.kind == "frame":
-                    self._capture_frame_children()
+                self._before_snapshot = copy.deepcopy(self.model)
+                self._capture_drag_group()
+                return
         super().mousePressEvent(event)
 
-    def _capture_frame_children(self) -> None:
-        """Capture items inside this frame so dragging the frame moves them together."""
-        self._frame_children_before = []
-        frect = QRectF(self.model.x, self.model.y, self.model.width, self.model.height)
-        for gid, gitem in self.board_scene.graphics_items.items():
-            if gid == self.item_id or gitem.model.kind == "frame" or gitem.model.locked:
-                continue
-            r = gitem.model.bounding_rect()
-            center = QPointF((r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5)
-            if frect.contains(center):
-                self._frame_children_before.append((gid, copy.deepcopy(gitem.model), gitem.pos()))
+    def _capture_drag_group(self) -> None:
+        """Capture all unlocked selected items (plus contained frame children) for aligned dragging."""
+        self._drag_group = []
+        seen: set[str] = set()
+        selected = [g for g in self.board_scene.selected_board_items() if not g.model.locked]
+        if not any(g.item_id == self.item_id for g in selected):
+            selected.append(self)
+
+        for g in selected:
+            if g.item_id not in seen:
+                seen.add(g.item_id)
+                self._drag_group.append((g, copy.deepcopy(g.model), g.pos()))
+            if g.model.kind == "frame":
+                frect = QRectF(g.model.x, g.model.y, g.model.width, g.model.height)
+                for gid, child in self.board_scene.graphics_items.items():
+                    if gid in seen or child.model.kind == "frame" or child.model.locked:
+                        continue
+                    r = child.model.bounding_rect()
+                    center = QPointF((r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5)
+                    if frect.contains(center):
+                        seen.add(gid)
+                        self._drag_group.append((child, copy.deepcopy(child.model), child.pos()))
+
+    def _spawn_ctrl_duplicates(self) -> None:
+        base_z = self.board_scene.document.next_z_index()
+        self._ctrl_dup_active = []
+        for idx, src_model in enumerate(self._ctrl_dup_sources):
+            cloned = src_model.clone(new_uuid=True)
+            cloned.locked = False
+            cloned.z_index = (
+                self.board_scene.document.next_z_index(is_frame=True)
+                if cloned.kind == "frame"
+                else base_z + idx * 0.1
+            )
+            gitem = create_graphics_item(cloned, self.board_scene)
+            self.board_scene.addItem(gitem)
+            self._ctrl_dup_active.append((gitem, copy.deepcopy(cloned), gitem.pos()))
+
+    def _apply_aligned_drag(
+        self,
+        group: list[tuple["BaseBoardGraphicsItem", BoardItem, QPointF]],
+        delta: QPointF,
+        moving_ids: set[str],
+        alt_free: bool,
+    ) -> None:
+        if not group:
+            return
+        dx, dy = delta.x(), delta.y()
+        if not alt_free:
+            proposed = self._combined_bounding_rect([snap for _, snap, _ in group], dx, dy)
+            snap_dx, snap_dy, guides = self.board_scene.compute_alignment_snap(
+                moving_ids, proposed, threshold=self._view_snap_threshold()
+            )
+            dx += snap_dx
+            dy += snap_dy
+            self.board_scene.set_alignment_guides(guides)
+        else:
+            self.board_scene.clear_alignment_guides()
+
+        for gitem, snap, start_pos in group:
+            if gitem.model.kind == "callout":
+                tp = snap.data.get("target_pt", [snap.x, snap.y])
+                bp = snap.data.get("box_pt", [snap.x + 120.0, snap.y - 70.0])
+                gitem.model.data["target_pt"] = [tp[0] + dx, tp[1] + dy]
+                gitem.model.data["box_pt"] = [bp[0] + dx, bp[1] + dy]
+                gitem.model.x = snap.x + dx
+                gitem.model.y = snap.y + dy
+                gitem.sync_from_model()
+            else:
+                gitem.setPos(start_pos.x() + dx, start_pos.y() + dy)
 
     def mouseMoveEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if self._active_handle is not None and self._before_snapshot is not None:
             self._handle_transform_drag(event)
             event.accept()
             return
-        prev_pos = self.pos()
+
+        if self._ctrl_dup_armed and self._drag_start_scene is not None:
+            delta = event.scenePos() - self._drag_start_scene
+            if not self._ctrl_dup_active:
+                if math.hypot(delta.x(), delta.y()) < 3.5:
+                    event.accept()
+                    return
+                self._spawn_ctrl_duplicates()
+            alt_free = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+            moving_ids = {g.item_id for g, _, _ in self._ctrl_dup_active}
+            self._apply_aligned_drag(self._ctrl_dup_active, delta, moving_ids, alt_free)
+            event.accept()
+            return
+
+        if self._drag_group and self._drag_start_scene is not None and not self.model.locked:
+            delta = event.scenePos() - self._drag_start_scene
+            alt_free = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+            moving_ids = {g.item_id for g, _, _ in self._drag_group}
+            self._apply_aligned_drag(self._drag_group, delta, moving_ids, alt_free)
+            event.accept()
+            return
+
         super().mouseMoveEvent(event)
-        if self.model.kind == "frame" and self._frame_children_before and not self.model.locked:
-            delta = self.pos() - prev_pos
-            if delta.x() != 0.0 or delta.y() != 0.0:
-                for gid, _, _ in self._frame_children_before:
-                    gitem = self.board_scene.graphics_items.get(gid)
-                    if gitem is not None:
-                        gitem.setPos(gitem.pos() + delta)
 
     def _handle_transform_drag(self, event: QGraphicsSceneMouseEvent) -> None:
         snap = self._before_snapshot
@@ -343,6 +449,8 @@ class BaseBoardGraphicsItem(QGraphicsObject):
         self.board_scene.update_connectors_for(self.item_id)
 
     def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent) -> None:
+        self.board_scene.clear_alignment_guides()
+
         if self._active_handle is not None and self._before_snapshot is not None:
             before = self._before_snapshot
             after = copy.deepcopy(self.model)
@@ -354,21 +462,40 @@ class BaseBoardGraphicsItem(QGraphicsObject):
             event.accept()
             return
 
-        super().mouseReleaseEvent(event)
-        if self._before_snapshot is not None:
-            before_list = [self._before_snapshot]
-            after_list = [copy.deepcopy(self.model)]
-            if self.model.kind == "frame" and self._frame_children_before:
-                for gid, child_before, _ in self._frame_children_before:
-                    gitem = self.board_scene.graphics_items.get(gid)
-                    if gitem is not None:
-                        before_list.append(child_before)
-                        after_list.append(copy.deepcopy(gitem.model))
+        if self._ctrl_dup_armed:
+            self._ctrl_dup_armed = False
+            self._drag_start_scene = None
+            self._ctrl_dup_sources = []
+            if self._ctrl_dup_active:
+                final_models: list[BoardItem] = []
+                for gitem, _, _ in self._ctrl_dup_active:
+                    final_models.append(copy.deepcopy(gitem.model))
+                    self.board_scene.removeItem(gitem)
+                self._ctrl_dup_active = []
+                self.board_scene.push_add_command(final_models, "Ctrl+Drag Duplicate")
+                self.board_scene.clearSelection()
+                for m in final_models:
+                    gi = self.board_scene.graphics_items.get(m.id)
+                    if gi:
+                        gi.setSelected(True)
+            else:
+                # Was a quick Ctrl+Click without drag -> toggle multi-selection cleanly
+                self.setSelected(not self.isSelected())
+            event.accept()
+            return
+
+        if self._drag_group:
+            before_list = [snap for _, snap, _ in self._drag_group]
+            after_list = [copy.deepcopy(g.model) for g, _, _ in self._drag_group]
+            self._drag_group = []
             self._before_snapshot = None
             self._drag_start_scene = None
-            self._frame_children_before = []
             if any(b.to_dict() != a.to_dict() for b, a in zip(before_list, after_list)):
                 self.board_scene.push_modify_command(before_list, after_list, "Move Item")
+            super().mouseReleaseEvent(event)
+            return
+
+        super().mouseReleaseEvent(event)
 
     def paint_selection_overlay(self, painter: QPainter) -> None:
         if not self.isSelected():
@@ -378,18 +505,17 @@ class BaseBoardGraphicsItem(QGraphicsObject):
         if self._crop_mode:
             pen = QPen(QColor("#F97316"), 2.0, Qt.PenStyle.DashLine)
         elif self.model.locked:
-            pen = QPen(QColor("#EF4444"), 1.6, Qt.PenStyle.DotLine)
+            pen = QPen(QColor("#D93025"), 1.6, Qt.PenStyle.DotLine)
         else:
-            pen = QPen(QColor("#2563EB"), 1.6, Qt.PenStyle.SolidLine)
+            pen = QPen(QColor("#1A73E8"), 1.8, Qt.PenStyle.SolidLine)
         pen.setCosmetic(True)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRect(r)
 
         if self.model.locked:
-            # Draw compact lock badge top-right
             badge = QRectF(r.right() - 22, r.top() + 4, 18, 18)
-            painter.setBrush(QBrush(QColor(239, 68, 68, 220)))
+            painter.setBrush(QBrush(QColor(217, 48, 37, 225)))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawRoundedRect(badge, 4, 4)
             painter.setPen(QColor("#FFFFFF"))
@@ -399,14 +525,14 @@ class BaseBoardGraphicsItem(QGraphicsObject):
             handles = self._handle_rects()
             if "rot" in handles:
                 rot_center = handles["rot"].center()
-                line_pen = QPen(QColor("#2563EB"), 1.2)
+                line_pen = QPen(QColor("#1A73E8"), 1.3)
                 line_pen.setCosmetic(True)
                 painter.setPen(line_pen)
                 painter.drawLine(QPointF(r.center().x(), r.top()), rot_center)
             for name, hrect in handles.items():
                 painter.setBrush(QBrush(QColor("#FFFFFF")))
-                border = QColor("#F97316") if self._crop_mode else QColor("#2563EB")
-                hpen = QPen(border, 1.5)
+                border = QColor("#F97316") if self._crop_mode else QColor("#1A73E8")
+                hpen = QPen(border, 1.6)
                 hpen.setCosmetic(True)
                 painter.setPen(hpen)
                 if name == "rot":

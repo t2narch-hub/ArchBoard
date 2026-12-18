@@ -123,6 +123,15 @@ class DriveClient:
         self.ensure_child_folder(board_folder.file_id, "assets")
         return board_folder
 
+    def rename_board_folder(self, board_folder_id: str, new_board_name: str) -> None:
+        safe = sanitize_filename(new_board_name)
+        folder_name = safe if safe.endswith(BOARD_FOLDER_SUFFIX) else f"{safe}{BOARD_FOLDER_SUFFIX}"
+        self._service().files().update(
+            fileId=board_folder_id,
+            body={"name": folder_name},
+            supportsAllDrives=True,
+        ).execute()
+
     def ensure_child_folder(self, parent_id: str, child_name: str) -> str:
         svc = self._service()
         escaped = child_name.replace("'", "\\'")

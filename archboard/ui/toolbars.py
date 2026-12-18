@@ -1,4 +1,4 @@
-"""Microsoft Whiteboard-style Floating Tool Dock and Contextual Selection Bar."""
+"""Google Material Design 3 Floating Tool Dock and Contextual Selection Bar (zero emojis)."""
 
 from __future__ import annotations
 
@@ -10,22 +10,31 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QColorDialog,
     QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QSlider,
-    QSpinBox,
     QToolButton,
 )
 
 from archboard.canvas.items import BaseBoardGraphicsItem
 from archboard.canvas.scene import BoardScene
 from archboard.i18n import tr
-from archboard.themes import INK_PALETTE, STICKY_NOTE_COLORS
+from archboard.themes import INK_PALETTE
 from archboard.ui.icons import make_color_swatch_icon, make_tool_icon
+from archboard.ui.material_widgets import MaterialStepper
+
+
+def _apply_pill_shadow(widget: QFrame, dark_mode: bool = False) -> None:
+    shadow = QGraphicsDropShadowEffect(widget)
+    shadow.setBlurRadius(22)
+    shadow.setOffset(0, 5)
+    shadow.setColor(QColor(0, 0, 0, 90 if dark_mode else 34))
+    widget.setGraphicsEffect(shadow)
 
 
 class FloatingToolDock(QFrame):
-    """Floating bottom-center Microsoft Whiteboard toolbar with ink swatches and width slider."""
+    """Floating bottom-center Material 3 toolbar with large 42px buttons, 24px color swatches, and width readout."""
 
     tool_selected = Signal(str)
     ruler_toggled = Signal()
@@ -60,10 +69,13 @@ class FloatingToolDock(QFrame):
         self._current_color = "#1E293B"
         self._buttons: dict[str, QToolButton] = {}
         self._swatch_buttons: dict[str, QToolButton] = {}
+        self._dividers: list[QFrame] = []
+
+        _apply_pill_shadow(self, dark_mode)
 
         outer = QHBoxLayout(self)
-        outer.setContentsMargins(10, 6, 10, 6)
-        outer.setSpacing(3)
+        outer.setContentsMargins(12, 7, 14, 7)
+        outer.setSpacing(4)
 
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
@@ -73,10 +85,12 @@ class FloatingToolDock(QFrame):
                 outer.addWidget(self._divider())
             btn = QToolButton()
             btn.setCheckable(True)
-            btn.setIcon(make_tool_icon(key, dark_mode=dark_mode))
-            btn.setIconSize(QSize(20, 20))
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setIcon(make_tool_icon(key, dark_mode=dark_mode, size=22))
+            btn.setIconSize(QSize(22, 22))
             btn.setToolTip(tr(tr_key))
-            btn.setFixedSize(34, 34)
+            btn.setFixedSize(42, 42)
+            btn.setStyleSheet("QToolButton { border-radius: 21px; }")
             btn.clicked.connect(lambda checked, k=key: self.tool_selected.emit(k))
             self._group.addButton(btn)
             self._buttons[key] = btn
@@ -85,10 +99,12 @@ class FloatingToolDock(QFrame):
         # Ruler toggle
         self.btn_ruler = QToolButton()
         self.btn_ruler.setCheckable(True)
-        self.btn_ruler.setIcon(make_tool_icon("ruler", dark_mode=dark_mode))
-        self.btn_ruler.setIconSize(QSize(20, 20))
+        self.btn_ruler.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ruler.setIcon(make_tool_icon("ruler", dark_mode=dark_mode, size=22))
+        self.btn_ruler.setIconSize(QSize(22, 22))
         self.btn_ruler.setToolTip(tr("tool.ruler"))
-        self.btn_ruler.setFixedSize(34, 34)
+        self.btn_ruler.setFixedSize(42, 42)
+        self.btn_ruler.setStyleSheet("QToolButton { border-radius: 21px; }")
         self.btn_ruler.clicked.connect(self.ruler_toggled.emit)
         outer.addWidget(self.btn_ruler)
 
@@ -96,57 +112,81 @@ class FloatingToolDock(QFrame):
 
         # Insert Image & PDF buttons
         self.btn_img = QToolButton()
-        self.btn_img.setIcon(make_tool_icon("image", dark_mode=dark_mode))
-        self.btn_img.setIconSize(QSize(20, 20))
+        self.btn_img.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_img.setIcon(make_tool_icon("image", dark_mode=dark_mode, size=22))
+        self.btn_img.setIconSize(QSize(22, 22))
         self.btn_img.setToolTip(tr("tool.insert_image"))
-        self.btn_img.setFixedSize(34, 34)
+        self.btn_img.setFixedSize(42, 42)
+        self.btn_img.setStyleSheet("QToolButton { border-radius: 21px; }")
         self.btn_img.clicked.connect(self.insert_image_clicked.emit)
         outer.addWidget(self.btn_img)
 
         self.btn_pdf = QToolButton()
-        self.btn_pdf.setIcon(make_tool_icon("pdf", dark_mode=dark_mode))
-        self.btn_pdf.setIconSize(QSize(20, 20))
+        self.btn_pdf.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_pdf.setIcon(make_tool_icon("pdf", dark_mode=dark_mode, size=22))
+        self.btn_pdf.setIconSize(QSize(22, 22))
         self.btn_pdf.setToolTip(tr("tool.insert_pdf"))
-        self.btn_pdf.setFixedSize(34, 34)
+        self.btn_pdf.setFixedSize(42, 42)
+        self.btn_pdf.setStyleSheet("QToolButton { border-radius: 21px; }")
         self.btn_pdf.clicked.connect(self.insert_pdf_clicked.emit)
         outer.addWidget(self.btn_pdf)
 
         outer.addWidget(self._divider())
 
-        # Compact ink color swatches
-        for hex_col in INK_PALETTE[:7]:
+        # Large crisp 24px circular ink color swatches
+        for hex_col in INK_PALETTE[:6]:
             sbtn = QToolButton()
-            sbtn.setFixedSize(24, 24)
-            sbtn.setIcon(make_color_swatch_icon(hex_col, size=18, selected=(hex_col == self._current_color)))
+            sbtn.setObjectName("SwatchBtn")
+            sbtn.setCursor(Qt.CursorShape.PointingHandCursor)
+            sbtn.setFixedSize(28, 28)
+            sbtn.setIconSize(QSize(24, 24))
+            sbtn.setIcon(
+                make_color_swatch_icon(hex_col, size=24, selected=(hex_col == self._current_color), dark_mode=dark_mode)
+            )
             sbtn.setToolTip(hex_col)
             sbtn.clicked.connect(lambda checked, c=hex_col: self.set_active_color(c))
             self._swatch_buttons[hex_col] = sbtn
             outer.addWidget(sbtn)
 
-        # Custom color picker
+        # Custom color picker (unified vector palette icon)
         self.btn_custom_color = QToolButton()
-        self.btn_custom_color.setText("🎨")
-        self.btn_custom_color.setFixedSize(26, 26)
+        self.btn_custom_color.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_custom_color.setFixedSize(34, 34)
+        self.btn_custom_color.setIcon(make_tool_icon("palette", dark_mode=dark_mode, size=20))
+        self.btn_custom_color.setIconSize(QSize(20, 20))
+        self.btn_custom_color.setToolTip(tr("ctx.color"))
         self.btn_custom_color.clicked.connect(self._pick_custom_color)
         outer.addWidget(self.btn_custom_color)
 
-        # Stroke width slider
+        # Stroke width slider + live px readout
         self.width_slider = QSlider(Qt.Orientation.Horizontal)
         self.width_slider.setRange(1, 24)
         self.width_slider.setValue(3)
-        self.width_slider.setFixedWidth(74)
+        self.width_slider.setFixedWidth(78)
         self.width_slider.setToolTip(tr("ctx.width"))
-        self.width_slider.valueChanged.connect(lambda v: self.ink_width_changed.emit(float(v)))
+        self.width_slider.valueChanged.connect(self._on_width_slider)
         outer.addWidget(self.width_slider)
+
+        self.width_lbl = QLabel("3px")
+        self.width_lbl.setObjectName("MutedLabel")
+        self.width_lbl.setFixedWidth(34)
+        self.width_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.width_lbl.setStyleSheet("background: transparent; font-size: 12px; font-weight: 600;")
+        outer.addWidget(self.width_lbl)
 
         self.set_active_tool("select")
 
     def _divider(self) -> QFrame:
         line = QFrame()
         line.setFrameShape(QFrame.Shape.VLine)
-        line.setFixedHeight(22)
-        line.setStyleSheet("color: #CBD5E1;")
+        line.setFixedSize(1, 24)
+        line.setStyleSheet(f"background-color: {'#495160' if self._dark_mode else '#C9D3E2'}; border: none;")
+        self._dividers.append(line)
         return line
+
+    def _on_width_slider(self, val: int) -> None:
+        self.width_lbl.setText(f"{val}px")
+        self.ink_width_changed.emit(float(val))
 
     def set_active_tool(self, tool: str) -> None:
         btn = self._buttons.get(tool)
@@ -156,7 +196,9 @@ class FloatingToolDock(QFrame):
     def set_active_color(self, hex_col: str) -> None:
         self._current_color = hex_col
         for col, sbtn in self._swatch_buttons.items():
-            sbtn.setIcon(make_color_swatch_icon(col, size=18, selected=(col == hex_col)))
+            sbtn.setIcon(
+                make_color_swatch_icon(col, size=24, selected=(col == hex_col), dark_mode=self._dark_mode)
+            )
         self.ink_color_changed.emit(hex_col)
 
     def _pick_custom_color(self) -> None:
@@ -166,11 +208,20 @@ class FloatingToolDock(QFrame):
 
     def refresh_theme(self, dark_mode: bool) -> None:
         self._dark_mode = dark_mode
+        _apply_pill_shadow(self, dark_mode)
+        div_col = "#495160" if dark_mode else "#C9D3E2"
+        for d in self._dividers:
+            d.setStyleSheet(f"background-color: {div_col}; border: none;")
         for key, btn in self._buttons.items():
-            btn.setIcon(make_tool_icon(key, dark_mode=dark_mode))
-        self.btn_ruler.setIcon(make_tool_icon("ruler", dark_mode=dark_mode))
-        self.btn_img.setIcon(make_tool_icon("image", dark_mode=dark_mode))
-        self.btn_pdf.setIcon(make_tool_icon("pdf", dark_mode=dark_mode))
+            btn.setIcon(make_tool_icon(key, dark_mode=dark_mode, size=22))
+        self.btn_ruler.setIcon(make_tool_icon("ruler", dark_mode=dark_mode, size=22))
+        self.btn_img.setIcon(make_tool_icon("image", dark_mode=dark_mode, size=22))
+        self.btn_pdf.setIcon(make_tool_icon("pdf", dark_mode=dark_mode, size=22))
+        self.btn_custom_color.setIcon(make_tool_icon("palette", dark_mode=dark_mode, size=20))
+        for col, sbtn in self._swatch_buttons.items():
+            sbtn.setIcon(
+                make_color_swatch_icon(col, size=24, selected=(col == self._current_color), dark_mode=dark_mode)
+            )
 
     def retranslate(self) -> None:
         for key, tr_key in self.TOOLS:
@@ -179,93 +230,143 @@ class FloatingToolDock(QFrame):
         self.btn_ruler.setToolTip(tr("tool.ruler"))
         self.btn_img.setToolTip(tr("tool.insert_image"))
         self.btn_pdf.setToolTip(tr("tool.insert_pdf"))
+        self.btn_custom_color.setToolTip(tr("ctx.color"))
+        self.width_slider.setToolTip(tr("ctx.width"))
 
 
 class ContextSelectionBar(QFrame):
-    """Floating contextual action bar that appears when one or more canvas items are selected."""
+    """Floating Material 3 contextual action bar with MaterialStepper and unified icons."""
 
-    def __init__(self, scene: BoardScene, parent=None) -> None:
+    def __init__(self, scene: BoardScene, dark_mode: bool = False, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("ContextBar")
         self.board_scene = scene
+        self._dark_mode = dark_mode
         self._items: list[BaseBoardGraphicsItem] = []
+        self._dividers: list[QFrame] = []
+
+        _apply_pill_shadow(self, dark_mode)
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 5, 10, 5)
+        lay.setContentsMargins(12, 6, 12, 6)
         lay.setSpacing(6)
 
         self.btn_color = QToolButton()
+        self.btn_color.setObjectName("TonalPillBtn")
+        self.btn_color.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.btn_color.setIcon(make_color_swatch_icon("#1A73E8", size=18, dark_mode=dark_mode))
+        self.btn_color.setIconSize(QSize(18, 18))
         self.btn_color.setText(tr("ctx.color"))
+        self.btn_color.setFixedHeight(36)
+        self.btn_color.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_color.clicked.connect(self._change_color)
         lay.addWidget(self.btn_color)
 
         self.btn_fill = QToolButton()
+        self.btn_fill.setObjectName("TonalPillBtn")
+        self.btn_fill.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.btn_fill.setIcon(make_color_swatch_icon("#FEF08A", size=18, dark_mode=dark_mode))
+        self.btn_fill.setIconSize(QSize(18, 18))
         self.btn_fill.setText(tr("ctx.fill"))
+        self.btn_fill.setFixedHeight(36)
+        self.btn_fill.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_fill.clicked.connect(self._change_fill)
         lay.addWidget(self.btn_fill)
 
-        self.font_spin = QSpinBox()
-        self.font_spin.setRange(8, 96)
-        self.font_spin.setPrefix("Aa ")
-        self.font_spin.setFixedWidth(74)
-        self.font_spin.valueChanged.connect(self._change_font_size)
-        lay.addWidget(self.font_spin)
+        self.font_stepper = MaterialStepper(minimum=8, maximum=96, step=2, value=16, dark_mode=dark_mode)
+        self.font_stepper.valueChanged.connect(self._change_font_size)
+        lay.addWidget(self.font_stepper)
 
-        lay.addWidget(QLabel(tr("ctx.opacity")))
+        lay.addWidget(self._divider())
+
+        self.opacity_lbl = QLabel(tr("ctx.opacity"))
+        self.opacity_lbl.setObjectName("MutedLabel")
+        self.opacity_lbl.setStyleSheet("background: transparent; font-size: 12px; font-weight: 500;")
+        lay.addWidget(self.opacity_lbl)
+
         self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
         self.opacity_slider.setRange(10, 100)
-        self.opacity_slider.setFixedWidth(76)
+        self.opacity_slider.setFixedWidth(84)
         self.opacity_slider.sliderReleased.connect(self._commit_opacity)
         self.opacity_slider.valueChanged.connect(self._preview_opacity)
         lay.addWidget(self.opacity_slider)
 
-        self.btn_crop = QToolButton()
-        self.btn_crop.setText(tr("ctx.crop"))
-        self.btn_crop.setCheckable(True)
-        self.btn_crop.clicked.connect(self._toggle_crop)
+        lay.addWidget(self._divider())
+
+        self.btn_crop = self._make_action_btn("crop", tr("ctx.crop"), self._toggle_crop, checkable=True)
         lay.addWidget(self.btn_crop)
 
-        self.btn_reset_crop = QToolButton()
-        self.btn_reset_crop.setText(tr("ctx.reset_crop"))
-        self.btn_reset_crop.clicked.connect(self._reset_crop)
+        self.btn_reset_crop = self._make_action_btn("reset_crop", tr("ctx.reset_crop"), self._reset_crop)
         lay.addWidget(self.btn_reset_crop)
 
-        self.btn_rot90 = QToolButton()
-        self.btn_rot90.setText(tr("ctx.rotate_90"))
-        self.btn_rot90.clicked.connect(self.board_scene.rotate_selected_90)
+        self.btn_rot90 = self._make_action_btn("rotate_90", tr("ctx.rotate_90"), self.board_scene.rotate_selected_90)
         lay.addWidget(self.btn_rot90)
 
-        self.btn_lock = QToolButton()
-        self.btn_lock.setText(tr("ctx.lock"))
-        self.btn_lock.clicked.connect(self.board_scene.toggle_lock_selected)
+        self.btn_lock = self._make_action_btn("lock", tr("ctx.lock"), self.board_scene.toggle_lock_selected)
         lay.addWidget(self.btn_lock)
 
-        self.btn_front = QToolButton()
-        self.btn_front.setText("⬆")
-        self.btn_front.setToolTip(tr("ctx.bring_front"))
-        self.btn_front.clicked.connect(self.board_scene.bring_selected_to_front)
+        self.btn_front = self._make_action_btn("bring_front", tr("ctx.bring_front"), self.board_scene.bring_selected_to_front)
         lay.addWidget(self.btn_front)
 
-        self.btn_back = QToolButton()
-        self.btn_back.setText("⬇")
-        self.btn_back.setToolTip(tr("ctx.send_back"))
-        self.btn_back.clicked.connect(self.board_scene.send_selected_to_back)
+        self.btn_back = self._make_action_btn("send_back", tr("ctx.send_back"), self.board_scene.send_selected_to_back)
         lay.addWidget(self.btn_back)
 
-        self.btn_dup = QToolButton()
-        self.btn_dup.setText("⧉")
-        self.btn_dup.setToolTip(tr("ctx.duplicate"))
-        self.btn_dup.clicked.connect(lambda: self.board_scene.duplicate_selected())
+        self.btn_dup = self._make_action_btn("duplicate", tr("ctx.duplicate"), lambda: self.board_scene.duplicate_selected())
         lay.addWidget(self.btn_dup)
 
-        self.btn_del = QToolButton()
-        self.btn_del.setText("🗑")
-        self.btn_del.setToolTip(tr("ctx.delete"))
-        self.btn_del.clicked.connect(self.board_scene.delete_selected)
+        self.btn_del = self._make_action_btn("delete", tr("ctx.delete"), self.board_scene.delete_selected)
         lay.addWidget(self.btn_del)
 
         self._opacity_before: list = []
         self.setVisible(False)
+
+    def _divider(self) -> QFrame:
+        line = QFrame()
+        line.setFrameShape(QFrame.Shape.VLine)
+        line.setFixedSize(1, 22)
+        line.setStyleSheet(f"background-color: {'#495160' if self._dark_mode else '#C9D3E2'}; border: none;")
+        self._dividers.append(line)
+        return line
+
+    def _make_action_btn(self, icon_name: str, tooltip: str, slot, checkable: bool = False) -> QToolButton:
+        btn = QToolButton()
+        btn.setCheckable(checkable)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setFixedSize(38, 38)
+        btn.setIcon(make_tool_icon(icon_name, dark_mode=self._dark_mode, size=20))
+        btn.setIconSize(QSize(20, 20))
+        btn.setToolTip(tooltip)
+        btn.clicked.connect(slot)
+        return btn
+
+    def refresh_theme(self, dark_mode: bool) -> None:
+        self._dark_mode = dark_mode
+        _apply_pill_shadow(self, dark_mode)
+        div_col = "#495160" if dark_mode else "#C9D3E2"
+        for d in self._dividers:
+            d.setStyleSheet(f"background-color: {div_col}; border: none;")
+        self.font_stepper.refresh_theme(dark_mode)
+        self.btn_crop.setIcon(make_tool_icon("crop", dark_mode=dark_mode, size=20))
+        self.btn_reset_crop.setIcon(make_tool_icon("reset_crop", dark_mode=dark_mode, size=20))
+        self.btn_rot90.setIcon(make_tool_icon("rotate_90", dark_mode=dark_mode, size=20))
+        all_locked = bool(self._items) and all(g.model.locked for g in self._items)
+        self.btn_lock.setIcon(make_tool_icon("unlock" if all_locked else "lock", dark_mode=dark_mode, size=20))
+        self.btn_front.setIcon(make_tool_icon("bring_front", dark_mode=dark_mode, size=20))
+        self.btn_back.setIcon(make_tool_icon("send_back", dark_mode=dark_mode, size=20))
+        self.btn_dup.setIcon(make_tool_icon("duplicate", dark_mode=dark_mode, size=20))
+        self.btn_del.setIcon(make_tool_icon("delete", dark_mode=dark_mode, size=20))
+
+    def retranslate(self) -> None:
+        self.btn_color.setText(tr("ctx.color"))
+        self.btn_fill.setText(tr("ctx.fill"))
+        self.opacity_lbl.setText(tr("ctx.opacity"))
+        self.btn_crop.setToolTip(tr("ctx.crop"))
+        self.btn_reset_crop.setToolTip(tr("ctx.reset_crop"))
+        self.btn_rot90.setToolTip(tr("ctx.rotate_90"))
+        self.btn_front.setToolTip(tr("ctx.bring_front"))
+        self.btn_back.setToolTip(tr("ctx.send_back"))
+        self.btn_dup.setToolTip(tr("ctx.duplicate"))
+        self.btn_del.setToolTip(tr("ctx.delete"))
 
     def update_for_selection(self, items: list[BaseBoardGraphicsItem]) -> None:
         self._items = items
@@ -284,14 +385,22 @@ class ContextSelectionBar(QFrame):
 
         self.btn_color.setVisible(has_color)
         self.btn_fill.setVisible(has_fill)
-        self.font_spin.setVisible(has_font)
+        self.font_stepper.setVisible(has_font)
         self.btn_crop.setVisible(has_crop)
         self.btn_reset_crop.setVisible(has_crop)
         self.btn_rot90.setVisible(has_rot)
 
+        if has_color:
+            col = first.model.data.get("color") or first.model.data.get("stroke_color") or first.model.data.get("border_color") or "#1A73E8"
+            self.btn_color.setIcon(make_color_swatch_icon(str(col), size=18, dark_mode=self._dark_mode))
+        if has_fill:
+            fcol = first.model.data.get("bg_color") or first.model.data.get("fill_color") or "transparent"
+            self.btn_fill.setIcon(make_color_swatch_icon(str(fcol), size=18, dark_mode=self._dark_mode))
+
         self.btn_crop.setChecked(first.is_crop_mode() if has_crop else False)
         all_locked = all(g.model.locked for g in items)
-        self.btn_lock.setText(tr("ctx.unlock") if all_locked else tr("ctx.lock"))
+        self.btn_lock.setIcon(make_tool_icon("unlock" if all_locked else "lock", dark_mode=self._dark_mode, size=20))
+        self.btn_lock.setToolTip(tr("ctx.unlock") if all_locked else tr("ctx.lock"))
 
         self.opacity_slider.blockSignals(True)
         self.opacity_slider.setValue(int(round(first.model.opacity * 100)))
@@ -299,16 +408,16 @@ class ContextSelectionBar(QFrame):
         self._opacity_before = [copy.deepcopy(g.model) for g in items]
 
         if has_font:
-            self.font_spin.blockSignals(True)
-            self.font_spin.setValue(int(first.model.data.get("font_size", 14)))
-            self.font_spin.blockSignals(False)
+            self.font_stepper.blockSignals(True)
+            self.font_stepper.setValue(int(first.model.data.get("font_size", 16)))
+            self.font_stepper.blockSignals(False)
 
         self.adjustSize()
 
     def _change_color(self) -> None:
         if not self._items:
             return
-        col = QColorDialog.getColor(QColor("#2563EB"), self)
+        col = QColorDialog.getColor(QColor("#1A73E8"), self)
         if not col.isValid():
             return
         hex_c = col.name()
@@ -324,6 +433,7 @@ class ContextSelectionBar(QFrame):
                 m.data["border_color"] = hex_c
             after.append(m)
         self.board_scene.push_modify_command(before, after, "Change Color")
+        self.btn_color.setIcon(make_color_swatch_icon(hex_c, size=18, dark_mode=self._dark_mode))
 
     def _change_fill(self) -> None:
         if not self._items:
@@ -342,6 +452,7 @@ class ContextSelectionBar(QFrame):
                 m.data["fill_color"] = hex_c
             after.append(m)
         self.board_scene.push_modify_command(before, after, "Change Fill")
+        self.btn_fill.setIcon(make_color_swatch_icon(hex_c, size=18, dark_mode=self._dark_mode))
 
     def _change_font_size(self, val: int) -> None:
         if not self._items:

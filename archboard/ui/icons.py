@@ -1,4 +1,4 @@
-"""Crisp programmatic QIcon factory for Light and Dark modes."""
+"""Unified Google Material Rounded crisp SVG/QPainter icon factory (zero emojis)."""
 
 from __future__ import annotations
 
@@ -6,122 +6,288 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 
 
-def make_tool_icon(name: str, dark_mode: bool = False, size: int = 24) -> QIcon:
-    pm = QPixmap(size, size)
+def make_tool_icon(name: str, dark_mode: bool = False, size: int = 24, color_override: str | None = None) -> QIcon:
+    """Render crisp HiDPI Material Rounded monochrome icons scaled cleanly to `size`."""
+    # Render at 2x internal resolution for ultra-sharp HiDPI antialiasing
+    scale = 2
+    px = size * scale
+    pm = QPixmap(px, px)
     pm.fill(Qt.GlobalColor.transparent)
+    pm.setDevicePixelRatio(scale)
+
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    # Normalize coordinate space to 24x24 viewBox
+    s = size / 24.0
+    p.scale(s, s)
 
-    fg = QColor("#E2E8F0") if dark_mode else QColor("#1E293B")
-    accent = QColor("#60A5FA") if dark_mode else QColor("#2563EB")
-    pen = QPen(fg, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    fg = QColor(color_override) if color_override else (QColor("#E8ECF2") if dark_mode else QColor("#1F242D"))
+    accent = QColor("#8AB4F8") if dark_mode else QColor("#1A73E8")
+    danger = QColor("#F28B82") if dark_mode else QColor("#D93025")
+
+    pen = QPen(fg, 1.85, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
     p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
 
-    if name == "select":
-        poly = QPolygonF([QPointF(6, 4), QPointF(6, 19), QPointF(10.5, 15), QPointF(14.5, 20), QPointF(17, 18.5), QPointF(13, 13.5), QPointF(18, 13.5)])
-        p.setBrush(QBrush(fg))
-        p.drawPolygon(poly)
+    if name == "home":
+        p.drawPolyline(QPolygonF([QPointF(3, 10.5), QPointF(12, 3), QPointF(21, 10.5)]))
+        p.drawPolyline(QPolygonF([QPointF(5.5, 9.5), QPointF(5.5, 20), QPointF(18.5, 20), QPointF(18.5, 9.5)]))
+    elif name == "board":
+        p.setPen(QPen(accent if not color_override else fg, 1.85, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.drawRoundedRect(QRectF(3.5, 3.5, 17, 17), 3, 3)
+        p.drawLine(QPointF(3.5, 9), QPointF(20.5, 9))
+        p.drawLine(QPointF(9.5, 9), QPointF(9.5, 20.5))
+    elif name == "cloud":
+        path = QPainterPath()
+        path.moveTo(7.5, 19)
+        path.lineTo(17.2, 19)
+        path.arcTo(QRectF(13.5, 11.5, 7.5, 7.5), -90, 180)
+        path.arcTo(QRectF(6.5, 6, 10.5, 10.5), 10, 170)
+        path.arcTo(QRectF(3, 11.5, 7.5, 7.5), 90, 180)
+        p.drawPath(path)
+    elif name == "cloud_upload":
+        p.drawLine(QPointF(12, 12.5), QPointF(12, 20.5))
+        p.drawPolyline(QPolygonF([QPointF(9, 15.5), QPointF(12, 12.5), QPointF(15, 15.5)]))
+        p.drawArc(QRectF(4, 10.5, 7, 7), 85 * 16, 145 * 16)
+        p.drawArc(QRectF(7, 4.5, 10, 10), 15 * 16, 165 * 16)
+        p.drawArc(QRectF(13, 10.5, 7, 7), -50 * 16, 145 * 16)
+    elif name == "save":
+        p.drawRoundedRect(QRectF(4, 3.5, 16, 17), 2.5, 2.5)
+        p.drawRect(QRectF(7.5, 3.5, 8, 5))
+        p.drawRect(QRectF(7.5, 13, 9, 7.5))
+    elif name == "export":
+        p.drawPolyline(QPolygonF([QPointF(4, 15), QPointF(4, 19.5), QPointF(20, 19.5), QPointF(20, 15)]))
+        p.drawLine(QPointF(12, 4), QPointF(12, 15))
+        p.drawPolyline(QPolygonF([QPointF(8, 11), QPointF(12, 15), QPointF(16, 11)]))
+    elif name == "undo":
+        p.drawPolyline(QPolygonF([QPointF(9, 14), QPointF(4, 9), QPointF(9, 4)]))
+        path = QPainterPath()
+        path.moveTo(4.5, 9)
+        path.lineTo(14.5, 9)
+        path.arcTo(QRectF(9, 9, 11, 11), 90, -180)
+        path.lineTo(11, 20)
+        p.drawPath(path)
+    elif name == "redo":
+        p.drawPolyline(QPolygonF([QPointF(15, 14), QPointF(20, 9), QPointF(15, 4)]))
+        path = QPainterPath()
+        path.moveTo(19.5, 9)
+        path.lineTo(9.5, 9)
+        path.arcTo(QRectF(4, 9, 11, 11), 90, 180)
+        path.lineTo(13, 20)
+        p.drawPath(path)
+    elif name == "minimap":
+        p.drawPolyline(QPolygonF([QPointF(3.5, 6), QPointF(9.2, 3.5), QPointF(14.8, 6), QPointF(20.5, 3.5), QPointF(20.5, 18), QPointF(14.8, 20.5), QPointF(9.2, 18), QPointF(3.5, 20.5), QPointF(3.5, 6)]))
+        p.drawLine(QPointF(9.2, 3.5), QPointF(9.2, 18))
+        p.drawLine(QPointF(14.8, 6), QPointF(14.8, 20.5))
+    elif name == "settings":
+        p.drawEllipse(QPointF(12, 12), 3.4, 3.4)
+        p.drawEllipse(QPointF(12, 12), 7.6, 7.6)
+        for deg in range(0, 360, 45):
+            import math
+            rad = math.radians(deg)
+            p.drawLine(QPointF(12 + 7.4 * math.cos(rad), 12 + 7.4 * math.sin(rad)), QPointF(12 + 9.6 * math.cos(rad), 12 + 9.6 * math.sin(rad)))
+    elif name == "plus":
+        p.drawLine(QPointF(12, 5), QPointF(12, 19))
+        p.drawLine(QPointF(5, 12), QPointF(19, 12))
+    elif name == "minus":
+        p.drawLine(QPointF(5, 12), QPointF(19, 12))
+    elif name == "chevron_down":
+        p.drawPolyline(QPolygonF([QPointF(6.5, 9.5), QPointF(12, 15), QPointF(17.5, 9.5)]))
+    elif name == "check":
+        p.drawPolyline(QPolygonF([QPointF(5, 12.5), QPointF(10, 17.5), QPointF(19.5, 7)]))
+    elif name == "folder":
+        p.drawPolygon(QPolygonF([QPointF(3.5, 6), QPointF(9.5, 6), QPointF(11.5, 8.5), QPointF(20.5, 8.5), QPointF(20.5, 19), QPointF(3.5, 19)]))
+    elif name == "pin":
+        p.drawLine(QPointF(12, 17), QPointF(12, 21))
+        p.drawPolygon(QPolygonF([QPointF(7, 17), QPointF(17, 17), QPointF(15, 12), QPointF(15, 6), QPointF(17, 4), QPointF(7, 4), QPointF(9, 6), QPointF(9, 12)]))
+    elif name == "clock":
+        p.drawEllipse(QPointF(12, 12), 8.5, 8.5)
+        p.drawLine(QPointF(12, 7.5), QPointF(12, 12))
+        p.drawLine(QPointF(12, 12), QPointF(15.5, 14))
+    elif name == "users":
+        p.drawEllipse(QPointF(9, 8.5), 3.2, 3.2)
+        p.drawArc(QRectF(3.5, 14, 11, 8), 0, 180 * 16)
+        p.drawEllipse(QPointF(16.5, 9.5), 2.5, 2.5)
+        p.drawArc(QRectF(13.5, 14.5, 7.5, 6.5), 0, 140 * 16)
+    elif name == "select":
+        p.drawPolygon(QPolygonF([QPointF(5, 4), QPointF(11.5, 20), QPointF(13.8, 13.8), QPointF(20, 11.5)]))
     elif name == "pan":
-        p.drawRoundedRect(QRectF(7, 9, 10, 10), 4, 4)
-        for x in (9, 12, 15):
-            p.drawLine(QPointF(x, 9), QPointF(x, 5))
+        p.drawRoundedRect(QRectF(7.5, 10, 9.5, 10), 4.2, 4.2)
+        for x, top_y in ((9, 5.5), (12, 4), (15, 5.5), (17.2, 8)):
+            p.drawLine(QPointF(x, 10.5), QPointF(x, top_y))
+        p.drawLine(QPointF(7.5, 14.5), QPointF(4.8, 12))
     elif name == "pen":
-        p.drawLine(QPointF(5, 19), QPointF(18, 6))
-        p.drawLine(QPointF(15, 5), QPointF(19, 9))
-        p.setPen(QPen(accent, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        p.drawLine(QPointF(4, 20), QPointF(7, 17))
+        p.drawPolygon(QPolygonF([QPointF(4, 20), QPointF(5.6, 15.2), QPointF(16.8, 4), QPointF(20, 7.2), QPointF(8.8, 18.4)]))
     elif name == "highlighter":
-        p.setPen(QPen(QColor("#EAB308"), 4.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
-        p.drawLine(QPointF(5, 18), QPointF(17, 18))
-        p.setPen(pen)
-        p.drawRect(QRectF(8, 5, 8, 9))
+        p.drawPolygon(QPolygonF([QPointF(9, 11), QPointF(15.5, 4.5), QPointF(19.5, 8.5), QPointF(13, 15)]))
+        p.drawPolygon(QPolygonF([QPointF(9, 11), QPointF(5, 15), QPointF(5, 19), QPointF(9, 19), QPointF(13, 15)]))
     elif name == "pencil":
-        p.drawPolygon(QPolygonF([QPointF(5, 19), QPointF(7, 13), QPointF(16, 4), QPointF(20, 8), QPointF(11, 17)]))
+        p.drawPolygon(QPolygonF([QPointF(4, 20), QPointF(5.8, 14.8), QPointF(16.5, 4), QPointF(20, 7.5), QPointF(9.2, 18.2)]))
+        p.drawLine(QPointF(14, 6.5), QPointF(17.5, 10))
     elif name == "eraser_stroke":
-        p.drawRoundedRect(QRectF(5, 9, 14, 9), 3, 3)
-        p.drawLine(QPointF(11, 9), QPointF(11, 18))
+        p.drawPolygon(QPolygonF([QPointF(8, 20), QPointF(3.5, 15.5), QPointF(13.5, 5.5), QPointF(20, 12), QPointF(12, 20)]))
+        p.drawLine(QPointF(8, 20), QPointF(20.5, 20))
+        p.drawLine(QPointF(8.5, 10.5), QPointF(15, 17))
     elif name == "eraser_partial":
-        p.drawRoundedRect(QRectF(4, 9, 13, 8), 3, 3)
-        p.setPen(QPen(QColor("#EF4444"), 1.6, Qt.PenStyle.DashLine))
-        p.drawLine(QPointF(16, 17), QPointF(21, 17))
+        p.drawPolygon(QPolygonF([QPointF(7.5, 19.5), QPointF(3.5, 15.5), QPointF(13, 6), QPointF(19, 12), QPointF(11.5, 19.5)]))
+        dash = QPen(fg, 1.85, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap)
+        p.setPen(dash)
+        p.drawLine(QPointF(14, 19.5), QPointF(21, 19.5))
     elif name == "ruler":
-        p.drawRoundedRect(QRectF(3, 8, 18, 8), 2, 2)
-        for x in (6, 9, 12, 15, 18):
-            p.drawLine(QPointF(x, 8), QPointF(x, 12 if x % 6 == 0 else 10.5))
+        p.drawPolygon(QPolygonF([QPointF(3.5, 8.5), QPointF(8.5, 3.5), QPointF(20.5, 15.5), QPointF(15.5, 20.5)]))
+        p.drawLine(QPointF(8.5, 8.5), QPointF(10.5, 6.5))
+        p.drawLine(QPointF(11.5, 11.5), QPointF(13.5, 9.5))
+        p.drawLine(QPointF(14.5, 14.5), QPointF(16.5, 12.5))
     elif name == "sticky":
-        p.setBrush(QBrush(QColor("#FEF08A")))
-        p.setPen(QPen(QColor("#CA8A04"), 1.6))
-        p.drawRoundedRect(QRectF(4, 4, 16, 16), 3, 3)
-        p.drawLine(QPointF(8, 9), QPointF(16, 9))
-        p.drawLine(QPointF(8, 13), QPointF(14, 13))
+        p.drawPolygon(QPolygonF([QPointF(4.5, 4), QPointF(15.5, 4), QPointF(20, 8.5), QPointF(20, 20), QPointF(4.5, 20)]))
+        p.drawPolyline(QPolygonF([QPointF(15.5, 4), QPointF(15.5, 8.5), QPointF(20, 8.5)]))
     elif name == "text":
-        p.drawLine(QPointF(6, 6), QPointF(18, 6))
-        p.drawLine(QPointF(12, 6), QPointF(12, 19))
-        p.drawLine(QPointF(9, 19), QPointF(15, 19))
+        p.drawPolyline(QPolygonF([QPointF(5, 7.5), QPointF(5, 4.5), QPointF(19, 4.5), QPointF(19, 7.5)]))
+        p.drawLine(QPointF(12, 4.5), QPointF(12, 19.5))
+        p.drawLine(QPointF(8.5, 19.5), QPointF(15.5, 19.5))
     elif name == "rect":
-        p.drawRoundedRect(QRectF(4, 6, 16, 12), 2, 2)
+        p.drawRoundedRect(QRectF(3.5, 5.5, 17, 13), 2.5, 2.5)
     elif name == "ellipse":
-        p.drawEllipse(QRectF(4, 6, 16, 12))
+        p.drawEllipse(QRectF(3.5, 5.5, 17, 13))
     elif name == "line":
         p.drawLine(QPointF(5, 19), QPointF(19, 5))
     elif name == "arrow":
-        p.drawLine(QPointF(5, 18), QPointF(19, 6))
-        p.drawLine(QPointF(13, 6), QPointF(19, 6))
-        p.drawLine(QPointF(19, 6), QPointF(19, 12))
+        p.drawLine(QPointF(5, 19), QPointF(19, 5))
+        p.drawPolyline(QPolygonF([QPointF(11.5, 5), QPointF(19, 5), QPointF(19, 12.5)]))
     elif name == "revcloud":
-        p.setPen(QPen(QColor("#DC2626"), 1.8))
         path = QPainterPath()
-        path.addEllipse(QRectF(4, 9, 8, 7))
-        path.addEllipse(QRectF(8, 6, 9, 8))
-        path.addEllipse(QRectF(12, 9, 8, 7))
+        path.moveTo(7.5, 18.5)
+        path.lineTo(17.2, 18.5)
+        path.arcTo(QRectF(13.5, 11, 7.5, 7.5), -90, 180)
+        path.arcTo(QRectF(6.5, 5.5, 10.5, 10.5), 10, 170)
+        path.arcTo(QRectF(3, 11, 7.5, 7.5), 90, 180)
         p.drawPath(path)
     elif name == "callout":
-        p.setPen(QPen(QColor("#DC2626"), 1.7))
-        p.drawLine(QPointF(4, 18), QPointF(9, 10))
-        p.drawLine(QPointF(9, 10), QPointF(12, 10))
-        p.drawRoundedRect(QRectF(12, 6, 9, 8), 2, 2)
+        p.drawPolyline(QPolygonF([QPointF(3.5, 19), QPointF(9, 11), QPointF(12.5, 11)]))
+        p.drawRoundedRect(QRectF(12.5, 6, 8, 9.5), 2, 2)
     elif name == "frame":
-        p.setPen(QPen(accent, 1.8))
-        p.drawRect(QRectF(4, 7, 16, 13))
-        p.setBrush(QBrush(accent))
-        p.drawRoundedRect(QRectF(4, 3, 9, 4), 1, 1)
+        p.drawLine(QPointF(2.5, 6.5), QPointF(21.5, 6.5))
+        p.drawLine(QPointF(2.5, 17.5), QPointF(21.5, 17.5))
+        p.drawLine(QPointF(6.5, 2.5), QPointF(6.5, 21.5))
+        p.drawLine(QPointF(17.5, 2.5), QPointF(17.5, 21.5))
     elif name == "image":
-        p.drawRoundedRect(QRectF(4, 5, 16, 14), 2, 2)
-        p.drawEllipse(QPointF(9, 9.5), 1.6, 1.6)
-        p.drawPolyline(QPolygonF([QPointF(5, 17), QPointF(10, 12), QPointF(14, 15.5), QPointF(17, 13), QPointF(19, 17)]))
+        p.drawRoundedRect(QRectF(3.5, 4, 17, 16), 2.5, 2.5)
+        p.drawEllipse(QPointF(8.8, 9.2), 1.6, 1.6)
+        p.drawPolyline(QPolygonF([QPointF(4.5, 18.5), QPointF(10.5, 12.5), QPointF(14.5, 16), QPointF(17, 13.5), QPointF(20, 17)]))
     elif name == "pdf":
-        p.setPen(QPen(QColor("#DC2626"), 1.7))
-        p.drawRoundedRect(QRectF(5, 3, 14, 18), 2, 2)
-        p.drawLine(QPointF(8, 9), QPointF(16, 9))
-        p.drawLine(QPointF(8, 13), QPointF(16, 13))
-        p.drawLine(QPointF(8, 17), QPointF(13, 17))
-    elif name == "undo":
-        p.drawArc(QRectF(6, 8, 13, 11), 0, 180 * 16)
-        p.drawLine(QPointF(6, 12), QPointF(10, 8))
-        p.drawLine(QPointF(6, 12), QPointF(10, 15))
-    elif name == "redo":
-        p.drawArc(QRectF(5, 8, 13, 11), 0, 180 * 16)
-        p.drawLine(QPointF(18, 12), QPointF(14, 8))
-        p.drawLine(QPointF(18, 12), QPointF(14, 15))
+        p.drawPolygon(QPolygonF([QPointF(5, 3), QPointF(14.5, 3), QPointF(19, 7.5), QPointF(19, 21), QPointF(5, 21)]))
+        p.drawPolyline(QPolygonF([QPointF(14.5, 3), QPointF(14.5, 7.5), QPointF(19, 7.5)]))
+        p.drawLine(QPointF(8.5, 12.5), QPointF(15.5, 12.5))
+        p.drawLine(QPointF(8.5, 16.5), QPointF(13.5, 16.5))
+    elif name == "crop":
+        p.drawPolyline(QPolygonF([QPointF(6.5, 3), QPointF(6.5, 17.5), QPointF(21, 17.5)]))
+        p.drawPolyline(QPolygonF([QPointF(17.5, 21), QPointF(17.5, 6.5), QPointF(3, 6.5)]))
+    elif name == "reset_crop":
+        p.drawRect(QRectF(5.5, 5.5, 13, 13))
+        p.drawLine(QPointF(4, 4), QPointF(20, 20))
+    elif name == "rotate_90":
+        p.drawArc(QRectF(4, 4, 16, 16), 35 * 16, 290 * 16)
+        p.drawPolyline(QPolygonF([QPointF(19.5, 4), QPointF(19.5, 9), QPointF(14.5, 9)]))
+    elif name == "lock":
+        p.drawRoundedRect(QRectF(5, 11, 14, 9.5), 2.5, 2.5)
+        p.drawArc(QRectF(8, 4.5, 8, 9), 0, 180 * 16)
+        p.drawLine(QPointF(8, 9), QPointF(8, 11))
+        p.drawLine(QPointF(16, 9), QPointF(16, 11))
+    elif name == "unlock":
+        p.drawRoundedRect(QRectF(5, 11, 14, 9.5), 2.5, 2.5)
+        p.drawArc(QRectF(8, 4.5, 8, 9), 20 * 16, 160 * 16)
+        p.drawLine(QPointF(8, 9), QPointF(8, 11))
+    elif name == "bring_front":
+        p.drawRoundedRect(QRectF(8.5, 8.5, 11.5, 11.5), 2, 2)
+        p.drawPolyline(QPolygonF([QPointF(6, 15.5), QPointF(4, 15.5), QPointF(4, 4), QPointF(15.5, 4), QPointF(15.5, 6)]))
+    elif name == "send_back":
+        p.drawRoundedRect(QRectF(4, 4, 11.5, 11.5), 2, 2)
+        p.drawPolyline(QPolygonF([QPointF(18, 8.5), QPointF(20, 8.5), QPointF(20, 20), QPointF(8.5, 20), QPointF(8.5, 18)]))
+    elif name == "duplicate":
+        p.drawRoundedRect(QRectF(9, 9, 11, 11), 2, 2)
+        p.drawPolyline(QPolygonF([QPointF(6, 15), QPointF(4, 15), QPointF(4, 4), QPointF(15, 4), QPointF(15, 6)]))
+    elif name == "delete":
+        p.setPen(QPen(danger, 1.85, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.drawLine(QPointF(4, 6.5), QPointF(20, 6.5))
+        p.drawPolyline(QPolygonF([QPointF(6, 6.5), QPointF(6.8, 19.5), QPointF(17.2, 19.5), QPointF(18, 6.5)]))
+        p.drawPolyline(QPolygonF([QPointF(9, 6.5), QPointF(9, 4), QPointF(15, 4), QPointF(15, 6.5)]))
+    elif name == "palette":
+        p.drawEllipse(QPointF(12, 12), 8.5, 8.5)
+        for pt, col in (
+            (QPointF(8.5, 9.5), "#DC2626"),
+            (QPointF(12.5, 7.8), "#1A73E8"),
+            (QPointF(15.8, 10.5), "#16A34A"),
+            (QPointF(14.2, 15.2), "#FACC15"),
+        ):
+            p.setBrush(QBrush(QColor(col)))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawEllipse(pt, 1.6, 1.6)
     else:
-        p.drawEllipse(QRectF(6, 6, 12, 12))
+        p.drawEllipse(QPointF(12, 12), 6, 6)
 
     p.end()
     return QIcon(pm)
 
 
-def make_color_swatch_icon(color_hex: str, size: int = 18, selected: bool = False) -> QIcon:
-    pm = QPixmap(size, size)
+def make_color_swatch_icon(color_hex: str, size: int = 24, selected: bool = False, dark_mode: bool = False) -> QIcon:
+    """Crisp circular Material color swatch with optional active ring."""
+    scale = 2
+    pm = QPixmap(size * scale, size * scale)
     pm.fill(Qt.GlobalColor.transparent)
+    pm.setDevicePixelRatio(scale)
+
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    if selected:
+        ring_col = QColor("#8AB4F8") if dark_mode else QColor("#1A73E8")
+        p.setPen(QPen(ring_col, 2.2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QRectF(1.5, 1.5, size - 3.0, size - 3.0))
+        inset = 4.2
+    else:
+        inset = 3.2
+
     c = QColor(color_hex) if color_hex != "transparent" else QColor(255, 255, 255, 0)
     p.setBrush(QBrush(c))
-    border = QColor("#2563EB") if selected else QColor("#94A3B8")
-    p.setPen(QPen(border, 2.2 if selected else 1.2))
-    p.drawEllipse(QRectF(2, 2, size - 4, size - 4))
+    border = QColor(255, 255, 255, 120) if dark_mode else QColor(15, 23, 42, 60)
+    p.setPen(QPen(border, 1.2))
+    p.drawEllipse(QRectF(inset, inset, size - inset * 2, size - inset * 2))
+
     if color_hex == "transparent":
-        p.setPen(QPen(QColor("#EF4444"), 1.6))
-        p.drawLine(QPointF(4, size - 4), QPointF(size - 4, 4))
+        p.setPen(QPen(QColor("#D93025"), 1.7))
+        p.drawLine(QPointF(inset + 2, size - inset - 2), QPointF(size - inset - 2, inset + 2))
+    p.end()
+    return QIcon(pm)
+
+
+def make_bg_chip_icon(bg_key: str, size: int = 18) -> QIcon:
+    """Mini visual swatch showing Dot Grid / Plain / Square Grid / Warm Paper / Dark Blueprint."""
+    from archboard.themes import CANVAS_BACKGROUNDS
+
+    preset = CANVAS_BACKGROUNDS.get(bg_key, CANVAS_BACKGROUNDS["dot_grid"])
+    scale = 2
+    pm = QPixmap(size * scale, size * scale)
+    pm.fill(Qt.GlobalColor.transparent)
+    pm.setDevicePixelRatio(scale)
+
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    r = QRectF(1, 1, size - 2, size - 2)
+    p.setBrush(QBrush(QColor(preset.bg_hex)))
+    p.setPen(QPen(QColor("#495160") if preset.is_dark else QColor("#94A3B8"), 1.0))
+    p.drawRoundedRect(r, 4, 4)
+
+    if preset.pattern == "dots":
+        p.setPen(QPen(QColor(preset.grid_hex), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        for x in (5, 9, 13):
+            for y in (5, 9, 13):
+                p.drawPoint(QPointF(x, y))
+    elif preset.pattern == "grid":
+        p.setPen(QPen(QColor(preset.grid_hex), 0.9))
+        for v in (6, 12):
+            p.drawLine(QPointF(v, 2), QPointF(v, size - 2))
+            p.drawLine(QPointF(2, v), QPointF(size - 2, v))
+
     p.end()
     return QIcon(pm)

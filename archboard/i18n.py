@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-_CURRENT_LANG = "vi"
+_CURRENT_LANG = "en"
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
     # App & Tabs

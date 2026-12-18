@@ -1,14 +1,15 @@
-"""BoardTab — Full-bleed Infinite Canvas workspace with floating pills, minimap, export, and Drive sync."""
+"""BoardTab — Full-bleed Material Design 3 Infinite Canvas workspace."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QComboBox,
     QFileDialog,
     QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -34,10 +35,19 @@ from archboard.sync.drive_client import DriveClient
 from archboard.sync.sync_manager import BoardSyncController
 from archboard.themes import CANVAS_BACKGROUNDS
 from archboard.ui.dialogs import ConflictResolutionDialog, DriveFolderPickerDialog, ExportDialog
-from archboard.ui.icons import make_tool_icon
+from archboard.ui.icons import make_bg_chip_icon, make_tool_icon
+from archboard.ui.material_widgets import MaterialDropdown
 from archboard.ui.minimap import MinimapFrameDrawer
 from archboard.ui.pdf_picker import PdfPagePickerDialog
 from archboard.ui.toolbars import ContextSelectionBar, FloatingToolDock
+
+
+def _pill_shadow(w: QFrame, dark: bool) -> None:
+    eff = QGraphicsDropShadowEffect(w)
+    eff.setBlurRadius(20)
+    eff.setOffset(0, 4)
+    eff.setColor(QColor(0, 0, 0, 85 if dark else 30))
+    w.setGraphicsEffect(eff)
 
 
 class BoardTab(QWidget):
@@ -59,12 +69,14 @@ class BoardTab(QWidget):
         self.settings = settings
         self.board_dir = Path(board_dir)
         self.drive_client = drive_client
+        self._dark_mode = settings.theme == "dark"
+        self._last_sync_code = "synced" if drive_folder_id else "local_only"
+        self._last_sync_detail = ""
+        self._dividers: list[QFrame] = []
 
-        # Core scene + infinite view
         self.scene = BoardScene(document, self.board_dir, self)
         self.view = InfiniteCanvasView(self.scene, self)
 
-        # Sync controller (offline-first local save + optional Google Drive 2-way sync)
         self.sync = BoardSyncController(
             board_dir=self.board_dir,
             doc_provider=lambda: self.scene.document,
@@ -75,12 +87,11 @@ class BoardTab(QWidget):
             parent=self,
         )
 
-        # Main full-bleed layout
         base_layout = QVBoxLayout(self)
         base_layout.setContentsMargins(0, 0, 0, 0)
         base_layout.setSpacing(0)
 
-        # Soft-lock warning bar (hidden unless another user/PC holds an active lock)
+        # Soft-lock warning banner
         self.lock_banner = QFrame()
         self.lock_banner.setStyleSheet(
             "background-color: #FEF3C7; color: #92400E; border-bottom: 1px solid #F59E0B; padding: 6px 12px;"
@@ -90,7 +101,7 @@ class BoardTab(QWidget):
         self.lock_lbl = QLabel()
         lb_lay.addWidget(self.lock_lbl, 1)
         btn_dismiss_lock = QPushButton("×")
-        btn_dismiss_lock.setFixedSize(24, 24)
+        btn_dismiss_lock.setFixedSize(26, 26)
         btn_dismiss_lock.clicked.connect(self.lock_banner.hide)
         lb_lay.addWidget(btn_dismiss_lock)
         self.lock_banner.hide()
@@ -98,98 +109,97 @@ class BoardTab(QWidget):
 
         base_layout.addWidget(self.view, 1)
 
-        dark = settings.theme == "dark"
+        dark = self._dark_mode
 
-        # Floating Top-Left Action Pill
+        # Floating Top-Left Material 3 Action Pill
         self.top_left_pill = QFrame(self.view)
         self.top_left_pill.setObjectName("TopPill")
+        _pill_shadow(self.top_left_pill, dark)
         tl_lay = QHBoxLayout(self.top_left_pill)
-        tl_lay.setContentsMargins(8, 5, 8, 5)
+        tl_lay.setContentsMargins(10, 6, 10, 6)
         tl_lay.setSpacing(4)
 
-        self.btn_undo = QToolButton()
-        self.btn_undo.setIcon(make_tool_icon("undo", dark_mode=dark))
-        self.btn_undo.setToolTip(tr("action.undo"))
-        self.btn_undo.clicked.connect(self.scene.undo_stack.undo)
+        self.btn_undo = self._icon_btn("undo", tr("action.undo"), self.scene.undo_stack.undo, 40)
         tl_lay.addWidget(self.btn_undo)
 
-        self.btn_redo = QToolButton()
-        self.btn_redo.setIcon(make_tool_icon("redo", dark_mode=dark))
-        self.btn_redo.setToolTip(tr("action.redo"))
-        self.btn_redo.clicked.connect(self.scene.undo_stack.redo)
+        self.btn_redo = self._icon_btn("redo", tr("action.redo"), self.scene.undo_stack.redo, 40)
         tl_lay.addWidget(self.btn_redo)
 
-        self.btn_save = QToolButton()
-        self.btn_save.setText("💾")
-        self.btn_save.setToolTip(tr("action.save"))
-        self.btn_save.clicked.connect(self.save_and_sync_now)
+        tl_lay.addWidget(self._divider())
+
+        self.btn_save = self._icon_btn("save", tr("action.save"), self.save_and_sync_now, 40)
         tl_lay.addWidget(self.btn_save)
 
-        self.btn_save_drive = QToolButton()
-        self.btn_save_drive.setText("☁↑")
-        self.btn_save_drive.setToolTip(tr("action.save_to_drive"))
-        self.btn_save_drive.clicked.connect(self.save_to_google_drive)
+        self.btn_save_drive = self._icon_btn("cloud_upload", tr("action.save_to_drive"), self.save_to_google_drive, 40)
         self.btn_save_drive.setVisible(not self.sync.is_drive_backed)
         tl_lay.addWidget(self.btn_save_drive)
 
         self.btn_export = QToolButton()
-        self.btn_export.setText("⤓ Export")
+        self.btn_export.setObjectName("TonalPillBtn")
+        self.btn_export.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.btn_export.setIcon(make_tool_icon("export", dark_mode=dark, size=18))
+        self.btn_export.setIconSize(QSize(18, 18))
+        self.btn_export.setText("Export")
+        self.btn_export.setFixedHeight(38)
+        self.btn_export.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_export.setToolTip(tr("action.export"))
         self.btn_export.clicked.connect(self.open_export_dialog)
         tl_lay.addWidget(self.btn_export)
 
-        self.bg_combo = QComboBox()
-        self.bg_combo.setMaximumWidth(150)
-        for key in CANVAS_BACKGROUNDS:
-            self.bg_combo.addItem(tr(f"bg.{key}"), key)
-        bg_idx = self.bg_combo.findData(self.scene.document.background)
-        if bg_idx >= 0:
-            self.bg_combo.setCurrentIndex(bg_idx)
-        self.bg_combo.currentIndexChanged.connect(self._on_bg_changed)
-        tl_lay.addWidget(self.bg_combo)
+        tl_lay.addWidget(self._divider())
 
-        # Floating Top-Right Status & Zoom Pill
+        # Custom Material 3 Elevated Stack Dropdown for Canvas Background
+        self.bg_dropdown = MaterialDropdown(pill_style=True, dark_mode=dark, parent=self.top_left_pill)
+        self.bg_dropdown.setMinimumWidth(148)
+        self._populate_bg_dropdown()
+        self.bg_dropdown.currentIndexChanged.connect(self._on_bg_changed)
+        tl_lay.addWidget(self.bg_dropdown)
+
+        # Floating Top-Right Material 3 Status & Zoom Pill
         self.top_right_pill = QFrame(self.view)
         self.top_right_pill.setObjectName("TopPill")
+        _pill_shadow(self.top_right_pill, dark)
         tr_lay = QHBoxLayout(self.top_right_pill)
-        tr_lay.setContentsMargins(10, 5, 10, 5)
-        tr_lay.setSpacing(6)
+        tr_lay.setContentsMargins(12, 6, 10, 6)
+        tr_lay.setSpacing(5)
 
         self.sync_badge = QLabel()
-        self.sync_badge.setStyleSheet("font-weight: 600; padding: 2px 8px; border-radius: 8px;")
         tr_lay.addWidget(self.sync_badge)
 
-        btn_z_out = QToolButton()
-        btn_z_out.setText("−")
-        btn_z_out.clicked.connect(lambda: self.view.zoom_by(1.0 / 1.2))
-        tr_lay.addWidget(btn_z_out)
+        tr_lay.addWidget(self._divider())
+
+        self.btn_z_out = self._icon_btn("minus", "Zoom Out", lambda: self.view.zoom_by(1.0 / 1.2), 34, icon_sz=18)
+        tr_lay.addWidget(self.btn_z_out)
 
         self.btn_zoom_lbl = QToolButton()
         self.btn_zoom_lbl.setText("100%")
+        self.btn_zoom_lbl.setFixedHeight(34)
+        self.btn_zoom_lbl.setMinimumWidth(52)
+        self.btn_zoom_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_zoom_lbl.setStyleSheet("QToolButton { font-size: 13px; font-weight: 600; border-radius: 17px; padding: 0 6px; }")
         self.btn_zoom_lbl.setToolTip(tr("action.zoom_100"))
         self.btn_zoom_lbl.clicked.connect(lambda: self.view.set_zoom(1.0))
         tr_lay.addWidget(self.btn_zoom_lbl)
 
-        btn_z_in = QToolButton()
-        btn_z_in.setText("+")
-        btn_z_in.clicked.connect(lambda: self.view.zoom_by(1.2))
-        tr_lay.addWidget(btn_z_in)
+        self.btn_z_in = self._icon_btn("plus", "Zoom In", lambda: self.view.zoom_by(1.2), 34, icon_sz=18)
+        tr_lay.addWidget(self.btn_z_in)
 
         self.btn_fit = QToolButton()
+        self.btn_fit.setObjectName("TonalPillBtn")
         self.btn_fit.setText("Fit")
+        self.btn_fit.setFixedHeight(34)
+        self.btn_fit.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_fit.setToolTip(tr("action.fit_all"))
         self.btn_fit.clicked.connect(self.view.fit_all)
         tr_lay.addWidget(self.btn_fit)
 
-        self.btn_minimap = QToolButton()
-        self.btn_minimap.setText("🗺")
-        self.btn_minimap.setCheckable(True)
-        self.btn_minimap.setToolTip(tr("action.minimap"))
-        self.btn_minimap.clicked.connect(self._toggle_drawer)
+        tr_lay.addWidget(self._divider())
+
+        self.btn_minimap = self._icon_btn("minimap", tr("action.minimap"), self._toggle_drawer, 38, checkable=True)
         tr_lay.addWidget(self.btn_minimap)
 
         # Contextual selection bar & Floating bottom tool dock
-        self.context_bar = ContextSelectionBar(self.scene, self.view)
+        self.context_bar = ContextSelectionBar(self.scene, dark_mode=dark, parent=self.view)
         self.tool_dock = FloatingToolDock(dark_mode=dark, parent=self.view)
         self.drawer = MinimapFrameDrawer(self.scene, self.view, self.view)
         self.drawer.hide()
@@ -222,6 +232,38 @@ class BoardTab(QWidget):
         if self.sync.is_drive_backed:
             self.sync.check_soft_lock_async()
 
+    def _icon_btn(
+        self, icon_name: str, tooltip: str, slot, btn_size: int = 40, icon_sz: int = 20, checkable: bool = False
+    ) -> QToolButton:
+        btn = QToolButton()
+        btn.setCheckable(checkable)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setFixedSize(btn_size, btn_size)
+        btn.setIcon(make_tool_icon(icon_name, dark_mode=self._dark_mode, size=icon_sz))
+        btn.setIconSize(QSize(icon_sz, icon_sz))
+        btn.setStyleSheet(f"QToolButton {{ border-radius: {btn_size // 2}px; }}")
+        btn.setToolTip(tooltip)
+        btn.clicked.connect(slot)
+        return btn
+
+    def _divider(self) -> QFrame:
+        line = QFrame()
+        line.setFrameShape(QFrame.Shape.VLine)
+        line.setFixedSize(1, 22)
+        line.setStyleSheet(f"background-color: {'#495160' if self._dark_mode else '#C9D3E2'}; border: none;")
+        self._dividers.append(line)
+        return line
+
+    def _populate_bg_dropdown(self) -> None:
+        self.bg_dropdown.blockSignals(True)
+        self.bg_dropdown.clear()
+        for key in CANVAS_BACKGROUNDS:
+            self.bg_dropdown.addItem(tr(f"bg.{key}"), key, icon=make_bg_chip_icon(key, size=18))
+        idx = self.bg_dropdown.findData(self.scene.document.background)
+        if idx >= 0:
+            self.bg_dropdown.setCurrentIndex(idx)
+        self.bg_dropdown.blockSignals(False)
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._reposition_overlays()
@@ -233,7 +275,7 @@ class BoardTab(QWidget):
     def _reposition_overlays(self) -> None:
         vw = self.view.width()
         vh = self.view.height()
-        margin = 14
+        margin = 16
 
         self.top_left_pill.adjustSize()
         self.top_left_pill.move(margin, margin)
@@ -243,7 +285,7 @@ class BoardTab(QWidget):
 
         self.context_bar.adjustSize()
         cx = max(margin, (vw - self.context_bar.width()) // 2)
-        self.context_bar.move(cx, margin + self.top_left_pill.height() + 8)
+        self.context_bar.move(cx, margin + self.top_left_pill.height() + 12)
 
         self.tool_dock.adjustSize()
         dx = max(margin, (vw - self.tool_dock.width()) // 2)
@@ -251,8 +293,8 @@ class BoardTab(QWidget):
         self.tool_dock.move(dx, dy)
 
         if self.drawer.isVisible():
-            top_y = margin + self.top_right_pill.height() + 10
-            drawer_h = max(260, dy - top_y - 10)
+            top_y = margin + self.top_right_pill.height() + 12
+            drawer_h = max(260, dy - top_y - 12)
             self.drawer.setGeometry(vw - self.drawer.width() - margin, top_y, self.drawer.width(), drawer_h)
 
     def set_drive_client(self, client: DriveClient | None) -> None:
@@ -260,6 +302,20 @@ class BoardTab(QWidget):
         if client and self.sync.drive_folder_id:
             self.sync.drive_client = client
             self._update_sync_badge("synced", "")
+
+    def rename_board(self, new_name: str) -> None:
+        cleaned = new_name.strip()
+        if not cleaned or cleaned == self.scene.document.name:
+            return
+        self.scene.document.name = cleaned
+        self.scene.document.touch()
+        self.title_changed.emit(cleaned)
+        self.sync.mark_dirty()
+        if self.sync.is_drive_backed and self.drive_client:
+            try:
+                self.drive_client.rename_board_folder(self.sync.drive_folder_id, cleaned)
+            except Exception:
+                pass
 
     def _on_document_changed(self) -> None:
         self.drawer.refresh()
@@ -292,7 +348,7 @@ class BoardTab(QWidget):
             self.view.shape_stroke_width = max(1.0, width)
 
     def _on_bg_changed(self) -> None:
-        key = str(self.bg_combo.currentData() or "dot_grid")
+        key = str(self.bg_dropdown.currentData() or "dot_grid")
         self.scene.document.background = key
         self.view.viewport().update()
         self.drawer.minimap.update()
@@ -323,7 +379,7 @@ class BoardTab(QWidget):
                 "title": f"Frame {idx} ({preset_name})",
                 "preset": preset_name,
                 "bg_color": "#FFFFFF",
-                "border_color": "#3B82F6",
+                "border_color": "#1A73E8",
                 "order": idx,
             },
         )
@@ -417,28 +473,42 @@ class BoardTab(QWidget):
             QMessageBox.warning(self, tr("common.error"), str(exc))
 
     def _update_sync_badge(self, code: str, detail: str) -> None:
-        colors = {
-            "local_only": ("#E2E8F0", "#334155"),
-            "saved_local": ("#DCFCE7", "#166534"),
-            "pending": ("#FEF9C3", "#854D0E"),
-            "syncing": ("#DBEAFE", "#1D4ED8"),
-            "synced": ("#DCFCE7", "#15803D"),
-            "offline": ("#FFEDD5", "#9A3412"),
-            "conflict": ("#FEE2E2", "#B91C1C"),
-            "error": ("#FEE2E2", "#B91C1C"),
-        }
-        bg, fg = colors.get(code, ("#E2E8F0", "#334155"))
+        self._last_sync_code = code
+        self._last_sync_detail = detail
+        if self._dark_mode:
+            colors = {
+                "local_only": ("#3A404B", "#D2D8E2"),
+                "saved_local": ("#234232", "#8BD8A4"),
+                "pending": ("#4A3E1D", "#FDE047"),
+                "syncing": ("#1F4D7A", "#C2E7FF"),
+                "synced": ("#234232", "#8BD8A4"),
+                "offline": ("#4C311D", "#FDBA74"),
+                "conflict": ("#4F2323", "#FCA5A5"),
+                "error": ("#4F2323", "#FCA5A5"),
+            }
+        else:
+            colors = {
+                "local_only": ("#E8EDF5", "#444D5C"),
+                "saved_local": ("#DCEFE2", "#137333"),
+                "pending": ("#FEF3C7", "#92400E"),
+                "syncing": ("#D0E1FC", "#08306B"),
+                "synced": ("#DCEFE2", "#137333"),
+                "offline": ("#FFEDD5", "#9A3412"),
+                "conflict": ("#FADBD8", "#B91C1C"),
+                "error": ("#FADBD8", "#B91C1C"),
+            }
+        bg, fg = colors.get(code, ("#E8EDF5", "#444D5C"))
         self.sync_badge.setText(tr(f"sync.{code}"))
         self.sync_badge.setToolTip(detail or tr(f"sync.{code}"))
         self.sync_badge.setStyleSheet(
-            f"background-color: {bg}; color: {fg}; font-weight: 600; padding: 3px 10px; border-radius: 9px;"
+            f"background-color: {bg}; color: {fg}; font-size: 12px; font-weight: 600; "
+            f"padding: 5px 12px; border-radius: 13px;"
         )
         self._reposition_overlays()
 
     def _on_lock_warning(self, lock_info: dict) -> None:
         self.lock_lbl.setText(
-            "⚠️ "
-            + tr(
+            tr(
                 "sync.locked_by",
                 user=lock_info.get("user_email", "Unknown"),
                 machine=lock_info.get("machine_name", "PC"),
@@ -466,7 +536,7 @@ class BoardTab(QWidget):
 
     def open_export_dialog(self) -> None:
         has_sel = len(self.scene.selected_board_items()) > 0
-        dlg = ExportDialog(self.scene.document, has_selection=has_sel, parent=self)
+        dlg = ExportDialog(self.scene.document, has_selection=has_sel, dark_mode=self._dark_mode, parent=self)
         if dlg.exec() != ExportDialog.DialogCode.Accepted:
             return
 
@@ -546,10 +616,22 @@ class BoardTab(QWidget):
             self.sync.release_soft_lock()
 
     def apply_theme_and_language(self, dark_mode: bool) -> None:
-        self.tool_dock.refresh_theme(dark_mode)
-        self.tool_dock.retranslate()
-        self.btn_undo.setIcon(make_tool_icon("undo", dark_mode=dark_mode))
-        self.btn_redo.setIcon(make_tool_icon("redo", dark_mode=dark_mode))
+        self._dark_mode = dark_mode
+        _pill_shadow(self.top_left_pill, dark_mode)
+        _pill_shadow(self.top_right_pill, dark_mode)
+        div_col = "#495160" if dark_mode else "#C9D3E2"
+        for d in self._dividers:
+            d.setStyleSheet(f"background-color: {div_col}; border: none;")
+
+        self.btn_undo.setIcon(make_tool_icon("undo", dark_mode=dark_mode, size=20))
+        self.btn_redo.setIcon(make_tool_icon("redo", dark_mode=dark_mode, size=20))
+        self.btn_save.setIcon(make_tool_icon("save", dark_mode=dark_mode, size=20))
+        self.btn_save_drive.setIcon(make_tool_icon("cloud_upload", dark_mode=dark_mode, size=20))
+        self.btn_export.setIcon(make_tool_icon("export", dark_mode=dark_mode, size=18))
+        self.btn_z_out.setIcon(make_tool_icon("minus", dark_mode=dark_mode, size=18))
+        self.btn_z_in.setIcon(make_tool_icon("plus", dark_mode=dark_mode, size=18))
+        self.btn_minimap.setIcon(make_tool_icon("minimap", dark_mode=dark_mode, size=20))
+
         self.btn_undo.setToolTip(tr("action.undo"))
         self.btn_redo.setToolTip(tr("action.redo"))
         self.btn_save.setToolTip(tr("action.save"))
@@ -557,5 +639,13 @@ class BoardTab(QWidget):
         self.btn_export.setToolTip(tr("action.export"))
         self.btn_fit.setToolTip(tr("action.fit_all"))
         self.btn_minimap.setToolTip(tr("action.minimap"))
+
+        self.bg_dropdown.refresh_theme(dark_mode)
+        self._populate_bg_dropdown()
+        self.tool_dock.refresh_theme(dark_mode)
+        self.tool_dock.retranslate()
+        self.context_bar.refresh_theme(dark_mode)
+        self.context_bar.retranslate()
         self.drawer.retranslate()
+        self._update_sync_badge(self._last_sync_code, self._last_sync_detail)
         self._reposition_overlays()

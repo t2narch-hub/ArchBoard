@@ -1,11 +1,11 @@
-"""HomeTab Dashboard — Recent Boards, Local Boards, and Google Drive Browser (My Drive & Shared with Me)."""
+"""HomeTab Dashboard — Material Design 3 unified icons (zero emojis) for Recent, Local, and Google Drive."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -21,11 +21,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from archboard.config import AppSettings, PinnedDriveFolder
+from archboard.config import AppSettings, PinnedDriveFolder, get_resource_path
 from archboard.core.package_io import BOARD_FOLDER_SUFFIX, THUMBNAIL_NAME, is_board_folder
 from archboard.i18n import tr
 from archboard.sync.drive_client import DriveClient, DriveEntry
 from archboard.sync.oauth import GoogleOAuthManager
+from archboard.ui.icons import make_tool_icon
 
 
 class HomeTab(QWidget):
@@ -51,28 +52,31 @@ class HomeTab(QWidget):
         self.settings = settings
         self.oauth = oauth
         self.drive_client = drive_client
+        self._dark_mode = settings.theme == "dark"
 
-        self._mode: str = "recent"  # recent, local, drive_default, drive_my, drive_shared, drive_pinned
+        self._mode: str = "recent"
         self._drive_stack: list[tuple[str, str]] = []
         self._drive_default_id: str = ""
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(18, 16, 18, 16)
+        root.setContentsMargins(20, 18, 20, 18)
         root.setSpacing(14)
 
         # Header bar
         header = QHBoxLayout()
-        from archboard.config import get_resource_path
+        header.setSpacing(12)
         logo_path = get_resource_path("assets/app_icon.png")
         if logo_path.is_file():
             lbl_logo = QLabel()
             lbl_logo.setPixmap(
                 QPixmap(str(logo_path)).scaled(
-                    46, 46, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                    48, 48, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
                 )
             )
             header.addWidget(lbl_logo)
+
         title_box = QVBoxLayout()
+        title_box.setSpacing(2)
         self.lbl_title = QLabel(tr("home.welcome"))
         self.lbl_title.setStyleSheet("font-size: 22px; font-weight: 700;")
         self.lbl_sub = QLabel(tr("home.subtitle"))
@@ -83,21 +87,27 @@ class HomeTab(QWidget):
 
         self.btn_new_local = QPushButton(tr("home.new_local"))
         self.btn_new_local.setObjectName("PrimaryBtn")
+        self.btn_new_local.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_new_local.clicked.connect(self.new_local_board_requested.emit)
         header.addWidget(self.btn_new_local)
 
         self.btn_new_drive = QPushButton(tr("home.new_drive"))
         self.btn_new_drive.setObjectName("SecondaryBtn")
+        self.btn_new_drive.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_new_drive.clicked.connect(self._create_drive_board_here)
         header.addWidget(self.btn_new_drive)
 
         self.btn_open_local = QPushButton(tr("home.open_local"))
         self.btn_open_local.setObjectName("SecondaryBtn")
+        self.btn_open_local.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_open_local.clicked.connect(self.open_local_picker_requested.emit)
         header.addWidget(self.btn_open_local)
 
-        self.btn_settings = QPushButton(f"⚙ {tr('home.settings')}")
+        self.btn_settings = QPushButton(tr("home.settings"))
         self.btn_settings.setObjectName("SecondaryBtn")
+        self.btn_settings.setIcon(make_tool_icon("settings", dark_mode=self._dark_mode, size=18))
+        self.btn_settings.setIconSize(QSize(18, 18))
+        self.btn_settings.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_settings.clicked.connect(self.open_settings_requested.emit)
         header.addWidget(self.btn_settings)
 
@@ -107,15 +117,15 @@ class HomeTab(QWidget):
         splitter = QSplitter(Qt.Orientation.Horizontal)
         root.addWidget(splitter, 1)
 
-        # Left Sidebar
         sidebar = QWidget()
-        sidebar.setMinimumWidth(220)
-        sidebar.setMaximumWidth(280)
+        sidebar.setMinimumWidth(230)
+        sidebar.setMaximumWidth(285)
         sb_lay = QVBoxLayout(sidebar)
-        sb_lay.setContentsMargins(0, 0, 8, 0)
-        sb_lay.setSpacing(8)
+        sb_lay.setContentsMargins(0, 0, 10, 0)
+        sb_lay.setSpacing(10)
 
         self.nav_list = QListWidget()
+        self.nav_list.setIconSize(QSize(18, 18))
         self.nav_list.currentItemChanged.connect(self._on_nav_changed)
         sb_lay.addWidget(self.nav_list, 1)
 
@@ -123,19 +133,21 @@ class HomeTab(QWidget):
         self.account_card = QFrame()
         self.account_card.setObjectName("BoardCard")
         ac_lay = QVBoxLayout(self.account_card)
-        ac_lay.setContentsMargins(12, 10, 12, 10)
-        ac_lay.setSpacing(6)
+        ac_lay.setContentsMargins(14, 12, 14, 12)
+        ac_lay.setSpacing(8)
         self.lbl_account = QLabel(tr("home.google_drive"))
         self.lbl_account.setWordWrap(True)
         ac_lay.addWidget(self.lbl_account)
 
         self.btn_connect = QPushButton(tr("home.connect_drive"))
         self.btn_connect.setObjectName("PrimaryBtn")
+        self.btn_connect.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_connect.clicked.connect(self.connect_drive_requested.emit)
         ac_lay.addWidget(self.btn_connect)
 
         self.btn_disconnect = QPushButton(tr("home.disconnect_drive"))
         self.btn_disconnect.setObjectName("SecondaryBtn")
+        self.btn_disconnect.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_disconnect.clicked.connect(self.disconnect_drive_requested.emit)
         ac_lay.addWidget(self.btn_disconnect)
         sb_lay.addWidget(self.account_card)
@@ -145,14 +157,12 @@ class HomeTab(QWidget):
         # Right Main Content Area
         content = QWidget()
         c_lay = QVBoxLayout(content)
-        c_lay.setContentsMargins(8, 0, 0, 0)
+        c_lay.setContentsMargins(10, 0, 0, 0)
         c_lay.setSpacing(10)
 
-        # Toolbar row (breadcrumb, search, Drive folder actions)
         bar = QHBoxLayout()
-        self.btn_up = QPushButton("↑")
+        self.btn_up = QPushButton("Up")
         self.btn_up.setObjectName("SecondaryBtn")
-        self.btn_up.setFixedWidth(36)
         self.btn_up.clicked.connect(self._drive_go_up)
         bar.addWidget(self.btn_up)
 
@@ -162,7 +172,7 @@ class HomeTab(QWidget):
 
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText(tr("home.search_placeholder"))
-        self.search_edit.setMaximumWidth(260)
+        self.search_edit.setMaximumWidth(270)
         self.search_edit.returnPressed.connect(self.refresh_view)
         bar.addWidget(self.search_edit)
 
@@ -189,16 +199,16 @@ class HomeTab(QWidget):
 
         self.grid_list = QListWidget()
         self.grid_list.setViewMode(QListWidget.ViewMode.IconMode)
-        self.grid_list.setIconSize(QSize(192, 120))
-        self.grid_list.setGridSize(QSize(224, 178))
+        self.grid_list.setIconSize(QSize(196, 124))
+        self.grid_list.setGridSize(QSize(230, 184))
         self.grid_list.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.grid_list.setWordWrap(True)
-        self.grid_list.setSpacing(10)
+        self.grid_list.setSpacing(12)
         self.grid_list.itemDoubleClicked.connect(self._on_item_activated)
         c_lay.addWidget(self.grid_list, 1)
 
         splitter.addWidget(content)
-        splitter.setSizes([240, 860])
+        splitter.setSizes([250, 880])
 
         self._rebuild_nav()
         self.set_drive_client(drive_client)
@@ -208,19 +218,20 @@ class HomeTab(QWidget):
         self.nav_list.clear()
 
         entries = [
-            ("recent", f"🕒  {tr('home.recent')}"),
-            ("local", f"💻  {tr('home.local_boards')}"),
-            ("drive_default", f"☁️  {tr('home.default_folder')}"),
-            ("drive_my", f"📁  {tr('home.my_drive')}"),
-            ("drive_shared", f"👥  {tr('home.shared_with_me')}"),
+            ("recent", "clock", tr("home.recent")),
+            ("local", "board", tr("home.local_boards")),
+            ("drive_default", "cloud", tr("home.default_folder")),
+            ("drive_my", "folder", tr("home.my_drive")),
+            ("drive_shared", "users", tr("home.shared_with_me")),
         ]
-        for key, text in entries:
-            it = QListWidgetItem(text)
+        for key, icon_name, text in entries:
+            it = QListWidgetItem(make_tool_icon(icon_name, dark_mode=self._dark_mode, size=18), text)
             it.setData(Qt.ItemDataRole.UserRole, ("section", key))
             self.nav_list.addItem(it)
 
+        pin_icon = make_tool_icon("pin", dark_mode=self._dark_mode, size=18)
         for pf in self.settings.pinned_drive_folders:
-            it = QListWidgetItem(f"📌  {pf.get('name', 'Project')}")
+            it = QListWidgetItem(pin_icon, pf.get("name", "Project"))
             it.setData(Qt.ItemDataRole.UserRole, ("pinned", pf))
             self.nav_list.addItem(it)
 
@@ -235,9 +246,11 @@ class HomeTab(QWidget):
         self.btn_new_drive.setEnabled(connected)
         if connected:
             label = user_email or tr("home.google_drive")
-            self.lbl_account.setText(f"🟢 <b>{label}</b>")
+            self.lbl_account.setText(f"● <b>{label}</b>")
+            self.lbl_account.setStyleSheet("color: #137333;" if not self._dark_mode else "color: #8BD8A4;")
         else:
-            self.lbl_account.setText(f"⚪ {tr('home.google_drive')}")
+            self.lbl_account.setText(f"○ {tr('home.google_drive')}")
+            self.lbl_account.setStyleSheet("")
         self.refresh_view()
 
     def _on_nav_changed(self, current: QListWidgetItem | None, _prev) -> None:
@@ -278,23 +291,25 @@ class HomeTab(QWidget):
             pm = QPixmap(str(thumb_path))
             if not pm.isNull():
                 return QIcon(
-                    pm.scaled(192, 120, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                    pm.scaled(196, 124, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
                 )
-        pm = QPixmap(192, 120)
+        pm = QPixmap(196, 124)
         pm.fill(Qt.GlobalColor.transparent)
-        from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen
-
         p = QPainter(pm)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        bg = QColor("#DBEAFE") if badge == "folder" else QColor("#F1F5F9")
-        border = QColor("#60A5FA") if badge == "drive" else QColor("#CBD5E1")
+        if self._dark_mode:
+            bg = QColor("#353C49") if badge == "folder" else QColor("#323741")
+            border = QColor("#8AB4F8") if badge == "drive" else QColor("#495160")
+        else:
+            bg = QColor("#E1EAF7") if badge == "folder" else QColor("#EAEFF6")
+            border = QColor("#1A73E8") if badge == "drive" else QColor("#C9D3E2")
         p.setBrush(QBrush(bg))
-        p.setPen(QPen(border, 1.5))
-        p.drawRoundedRect(4, 4, 184, 112, 10, 10)
-        p.setPen(QColor("#1E293B"))
-        p.setFont(QFont("Segoe UI", 26))
-        glyph = "📁" if badge == "folder" else ("☁️" if badge == "drive" else "📐")
-        p.drawText(pm.rect(), Qt.AlignmentFlag.AlignCenter, glyph)
+        p.setPen(QPen(border, 1.4))
+        p.drawRoundedRect(4, 4, 188, 116, 12, 12)
+
+        icon_name = "folder" if badge == "folder" else ("cloud" if badge == "drive" else "board")
+        glyph_pm = make_tool_icon(icon_name, dark_mode=self._dark_mode, size=42).pixmap(42, 42)
+        p.drawPixmap((196 - 42) // 2, (124 - 42) // 2, glyph_pm)
         p.end()
         return QIcon(pm)
 
@@ -372,7 +387,7 @@ class HomeTab(QWidget):
                     it.setData(Qt.ItemDataRole.UserRole, ("drive_folder", e))
                 self.grid_list.addItem(it)
         except Exception as exc:
-            self.info_banner.setText(f"⚠️ {exc}")
+            self.info_banner.setText(str(exc))
 
     def _on_item_activated(self, item: QListWidgetItem) -> None:
         kind, payload = item.data(Qt.ItemDataRole.UserRole)
@@ -432,13 +447,19 @@ class HomeTab(QWidget):
         )
         self._rebuild_nav()
 
+    def apply_theme(self, dark_mode: bool) -> None:
+        self._dark_mode = dark_mode
+        self.btn_settings.setIcon(make_tool_icon("settings", dark_mode=dark_mode, size=18))
+        self._rebuild_nav()
+        self.refresh_view()
+
     def retranslate(self) -> None:
         self.lbl_title.setText(tr("home.welcome"))
         self.lbl_sub.setText(tr("home.subtitle"))
         self.btn_new_local.setText(tr("home.new_local"))
         self.btn_new_drive.setText(tr("home.new_drive"))
         self.btn_open_local.setText(tr("home.open_local"))
-        self.btn_settings.setText(f"⚙ {tr('home.settings')}")
+        self.btn_settings.setText(tr("home.settings"))
         self.btn_connect.setText(tr("home.connect_drive"))
         self.btn_disconnect.setText(tr("home.disconnect_drive"))
         self.search_edit.setPlaceholderText(tr("home.search_placeholder"))

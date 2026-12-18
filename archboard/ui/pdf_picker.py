@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from archboard.core.pdf_renderer import inspect_pdf_pages, render_pdf_page_qimage
 from archboard.i18n import tr
+from archboard.ui.material_widgets import MaterialDropdown
 
 
 class PdfPagePickerDialog(QDialog):
@@ -61,7 +62,8 @@ class PdfPagePickerDialog(QDialog):
         layout.addWidget(self.list_widget, 1)
 
         options_row = QHBoxLayout()
-        self.layout_combo = QComboBox()
+        self.layout_combo = MaterialDropdown(pill_style=False)
+        self.layout_combo.setMinimumWidth(180)
         self.layout_combo.addItem(tr("pdf.layout_row"), "row")
         self.layout_combo.addItem(tr("pdf.layout_grid"), "grid")
         options_row.addWidget(self.layout_combo)
