@@ -95,6 +95,9 @@ def make_tool_icon(name: str, dark_mode: bool = False, size: int = 24, color_ove
         p.drawPolyline(QPolygonF([QPointF(6.5, 9.5), QPointF(12, 15), QPointF(17.5, 9.5)]))
     elif name == "check":
         p.drawPolyline(QPolygonF([QPointF(5, 12.5), QPointF(10, 17.5), QPointF(19.5, 7)]))
+    elif name == "close":
+        p.drawLine(QPointF(6.5, 6.5), QPointF(17.5, 17.5))
+        p.drawLine(QPointF(17.5, 6.5), QPointF(6.5, 17.5))
     elif name == "folder":
         p.drawPolygon(QPolygonF([QPointF(3.5, 6), QPointF(9.5, 6), QPointF(11.5, 8.5), QPointF(20.5, 8.5), QPointF(20.5, 19), QPointF(3.5, 19)]))
     elif name == "pin":

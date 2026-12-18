@@ -75,13 +75,13 @@ QTabBar {
 QTabBar::tab {
     background-color: transparent;
     color: #555E6D;
-    padding: 10px 18px;
+    padding: 9px 10px 9px 16px;
     margin-top: 6px;
     margin-left: 4px;
     border-top-left-radius: 12px;
     border-top-right-radius: 12px;
     min-width: 118px;
-    max-width: 260px;
+    max-width: 280px;
     font-size: 13px;
     font-weight: 500;
 }
@@ -288,13 +288,13 @@ QTabBar {
 QTabBar::tab {
     background-color: transparent;
     color: #A6B0BF;
-    padding: 10px 18px;
+    padding: 9px 10px 9px 16px;
     margin-top: 6px;
     margin-left: 4px;
     border-top-left-radius: 12px;
     border-top-right-radius: 12px;
     min-width: 118px;
-    max-width: 260px;
+    max-width: 280px;
     font-size: 13px;
     font-weight: 500;
 }

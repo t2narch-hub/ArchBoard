@@ -132,6 +132,14 @@ class DriveClient:
             supportsAllDrives=True,
         ).execute()
 
+    def trash_file(self, file_id: str) -> None:
+        """Move a Drive file or board folder safely to Google Drive Trash."""
+        self._service().files().update(
+            fileId=file_id,
+            body={"trashed": True},
+            supportsAllDrives=True,
+        ).execute()
+
     def ensure_child_folder(self, parent_id: str, child_name: str) -> str:
         svc = self._service()
         escaped = child_name.replace("'", "\\'")

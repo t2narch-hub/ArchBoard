@@ -143,6 +143,17 @@ class AppSettings:
         self.recent_boards = items[:max_items]
         self.save()
 
+    def remove_recent_board(self, source: str, path_or_id: str) -> None:
+        norm = str(path_or_id)
+        self.recent_boards = [
+            r for r in self.recent_boards
+            if not (
+                (source == "drive" and r.get("drive_folder_id") == norm)
+                or (source == "local" and r.get("local_path") == norm)
+            )
+        ]
+        self.save()
+
     def add_pinned_folder(self, folder: PinnedDriveFolder) -> None:
         items = [p for p in self.pinned_drive_folders if p.get("folder_id") != folder.folder_id]
         items.insert(0, asdict(folder))

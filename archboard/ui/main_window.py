@@ -62,13 +62,12 @@ class MainWindow(QMainWindow):
 
         dark = self.settings.theme == "dark"
 
-        # Chrome/Material 3 Multi-Tab container
+        # Chrome/Material 3 Multi-Tab container (custom circular close button per board tab)
         self.tabs = QTabWidget()
-        self.tabs.setTabsClosable(True)
+        self.tabs.setTabsClosable(False)
         self.tabs.setMovable(True)
         self.tabs.setDocumentMode(True)
         self.tabs.setIconSize(QSize(18, 18))
-        self.tabs.tabCloseRequested.connect(self._close_tab)
         self.tabs.tabBarDoubleClicked.connect(self._on_tab_double_clicked)
         self.setCentralWidget(self.tabs)
 
@@ -107,6 +106,7 @@ class MainWindow(QMainWindow):
         self.home_tab.open_local_path_requested.connect(self.open_local_board)
         self.home_tab.open_local_picker_requested.connect(self.pick_and_open_local_board)
         self.home_tab.open_drive_board_requested.connect(self.open_drive_board)
+        self.home_tab.delete_board_requested.connect(self.delete_board)
         self.home_tab.connect_drive_requested.connect(self.connect_google_drive)
         self.home_tab.disconnect_drive_requested.connect(self.disconnect_google_drive)
         self.home_tab.open_settings_requested.connect(self.open_settings)
@@ -397,6 +397,7 @@ class MainWindow(QMainWindow):
         tab_icon = make_tool_icon("cloud" if drive_folder_id else "board", dark_mode=dark, size=18)
         idx = self.tabs.addTab(tab, tab_icon, doc.name)
         self.tabs.setTabToolTip(idx, "Double-click tab to rename board")
+        self._attach_tab_close_button(idx, tab)
         self.tabs.setCurrentIndex(idx)
 
         tab.title_changed.connect(lambda new_name, t=tab: self._update_tab_title(t, new_name))
@@ -406,6 +407,104 @@ class MainWindow(QMainWindow):
 
         self._record_recent(doc.name, source, str(board_dir), drive_folder_id, parent_name)
         return tab
+
+    def _make_tab_close_widget(self, tab: BoardTab) -> QWidget:
+        """Create a spacious Material 3 circular close button with subtle hover circle."""
+        dark = self.settings.theme == "dark"
+        holder = QWidget()
+        holder.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        lay = QHBoxLayout(holder)
+        lay.setContentsMargins(6, 0, 6, 0)
+        lay.setSpacing(0)
+
+        btn = QToolButton()
+        btn.setFixedSize(24, 24)
+        btn.setIconSize(QSize(13, 13))
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setToolTip("Close Tab (Ctrl+W)")
+        self._style_close_btn(btn, dark)
+        btn.clicked.connect(lambda _checked=False, t=tab: self._close_tab_widget(t))
+        lay.addWidget(btn)
+        holder._close_btn = btn  # type: ignore[attr-defined]
+        return holder
+
+    def _style_close_btn(self, btn: QToolButton, dark: bool) -> None:
+        fg = "#A6B0BF" if dark else "#555E6D"
+        hover_bg = "rgba(255, 255, 255, 0.14)" if dark else "rgba(15, 23, 42, 0.10)"
+        press_bg = "rgba(255, 255, 255, 0.22)" if dark else "rgba(15, 23, 42, 0.16)"
+        btn.setIcon(make_tool_icon("close", dark_mode=dark, size=13, color_override=fg))
+        btn.setStyleSheet(
+            f"""
+            QToolButton {{
+                background-color: transparent;
+                border: none;
+                border-radius: 12px;
+                padding: 0px;
+            }}
+            QToolButton:hover {{
+                background-color: {hover_bg};
+            }}
+            QToolButton:pressed {{
+                background-color: {press_bg};
+            }}
+            """
+        )
+
+    def _attach_tab_close_button(self, index: int, tab: BoardTab) -> None:
+        self.tabs.tabBar().setTabButton(index, QTabBar.ButtonPosition.RightSide, self._make_tab_close_widget(tab))
+
+    def _close_tab_widget(self, tab: BoardTab) -> None:
+        idx = self.tabs.indexOf(tab)
+        if idx > 0:
+            self._close_tab(idx)
+
+    def delete_board(self, source: str, target: str, display_name: str, confirm: bool = True) -> bool:
+        """Delete a Local board folder or move a Google Drive board/folder to Trash safely."""
+        if confirm:
+            loc_text = "Google Drive Trash" if source == "drive" else "this computer"
+            reply = QMessageBox.question(
+                self,
+                tr("ctx.delete"),
+                f"Delete '{display_name}' from {loc_text}?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return False
+
+        # Close tab if currently open (without re-uploading deleted board)
+        for i in range(self.tabs.count() - 1, 0, -1):
+            w = self.tabs.widget(i)
+            if not isinstance(w, BoardTab):
+                continue
+            match_drive = source == "drive" and w.sync.drive_folder_id == target
+            match_local = source == "local" and str(w.board_dir.resolve()) == str(Path(target).resolve())
+            if match_drive or match_local:
+                self.tabs.removeTab(i)
+                w.deleteLater()
+
+        import shutil
+
+        try:
+            if source == "drive":
+                if self.drive_client:
+                    self.drive_client.trash_file(target)
+                cache_dir = self.settings.cache_dir / target
+                if cache_dir.exists():
+                    shutil.rmtree(cache_dir, ignore_errors=True)
+            else:
+                p = Path(target)
+                if p.is_dir():
+                    shutil.rmtree(p, ignore_errors=True)
+                elif p.is_file():
+                    p.unlink(missing_ok=True)
+        except Exception as exc:
+            QMessageBox.warning(self, tr("common.error"), str(exc))
+            return False
+
+        self.settings.remove_recent_board(source, target)
+        self.home_tab.refresh_view()
+        return True
 
     def _on_tab_bound_to_drive(self, tab: BoardTab, bname: str, fid: str, ldir: str) -> None:
         self._update_tab_title(tab, bname)
@@ -478,6 +577,9 @@ class MainWindow(QMainWindow):
                 self.tabs.setTabIcon(
                     i, make_tool_icon("cloud" if w.sync.is_drive_backed else "board", dark_mode=dark, size=18)
                 )
+                holder = self.tabs.tabBar().tabButton(i, QTabBar.ButtonPosition.RightSide)
+                if holder is not None and hasattr(holder, "_close_btn"):
+                    self._style_close_btn(holder._close_btn, dark)  # type: ignore[attr-defined]
                 w.apply_theme_and_language(dark)
 
     def _retranslate_all(self) -> None:

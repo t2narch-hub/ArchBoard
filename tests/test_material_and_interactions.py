@@ -97,4 +97,19 @@ def test_material_widgets_and_tab_rename(qapp, tmp_path: Path, monkeypatch):
     win.rename_board_tab(tab, "Villa Concept Rev2")
     assert win.tabs.tabText(1) == "Villa Concept Rev2"
     assert tab.scene.document.name == "Villa Concept Rev2"
+
+    # Custom Material circular close button exists and closes tab cleanly
+    from PySide6.QtWidgets import QTabBar
+    holder = win.tabs.tabBar().tabButton(1, QTabBar.ButtonPosition.RightSide)
+    assert holder is not None and hasattr(holder, "_close_btn")
+    holder._close_btn.click()
+    assert win.tabs.count() == 1
+
+    # Re-open and delete local board directly from Home / MainWindow
+    win.open_local_board(board_dir)
+    assert win.tabs.count() == 2
+    assert win.delete_board("local", str(board_dir), "Villa Concept Rev2", confirm=False) is True
+    assert win.tabs.count() == 1
+    assert not board_dir.exists()
     win.close()
+

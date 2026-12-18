@@ -150,7 +150,7 @@ class BoardTab(QWidget):
 
         # Custom Material 3 Elevated Stack Dropdown for Canvas Background
         self.bg_dropdown = MaterialDropdown(pill_style=True, dark_mode=dark, parent=self.top_left_pill)
-        self.bg_dropdown.setMinimumWidth(148)
+        self.bg_dropdown.setMinimumWidth(176)
         self._populate_bg_dropdown()
         self.bg_dropdown.currentIndexChanged.connect(self._on_bg_changed)
         tl_lay.addWidget(self.bg_dropdown)
@@ -187,7 +187,7 @@ class BoardTab(QWidget):
         self.btn_fit = QToolButton()
         self.btn_fit.setObjectName("TonalPillBtn")
         self.btn_fit.setText("Fit")
-        self.btn_fit.setFixedHeight(34)
+        self.btn_fit.setFixedHeight(36)
         self.btn_fit.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_fit.setToolTip(tr("action.fit_all"))
         self.btn_fit.clicked.connect(self.view.fit_all)
@@ -455,7 +455,12 @@ class BoardTab(QWidget):
         if not self.drive_client:
             QMessageBox.information(self, tr("common.info"), tr("home.drive_not_connected"))
             return
-        dlg = DriveFolderPickerDialog(self.drive_client, self.scene.document.name, self)
+        dlg = DriveFolderPickerDialog(
+            self.drive_client,
+            self.scene.document.name,
+            default_root_name=self.settings.default_drive_root_name,
+            parent=self,
+        )
         if dlg.exec() != DriveFolderPickerDialog.DialogCode.Accepted:
             return
         try:

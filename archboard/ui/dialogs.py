@@ -369,15 +369,30 @@ class SettingsDialog(QDialog):
 
 
 class DriveFolderPickerDialog(QDialog):
-    """Browse Google Drive (My Drive / Shared with Me) to pick a destination folder for saving a board."""
+    """Browse Google Drive (defaulting into ArchBoard folder) to pick a destination for saving a board."""
 
-    def __init__(self, drive_client: DriveClient, default_board_name: str, parent=None) -> None:
+    def __init__(
+        self,
+        drive_client: DriveClient,
+        default_board_name: str,
+        default_root_name: str = "ArchBoard",
+        parent=None,
+    ) -> None:
         super().__init__(parent)
         self.drive_client = drive_client
+        self.default_root_name = default_root_name or "ArchBoard"
         self.setWindowTitle(tr("action.save_to_drive"))
-        self.resize(560, 480)
-        self._stack: list[tuple[str, str]] = [("root", tr("home.my_drive"))]
+        self.resize(580, 490)
         self._shared_mode = False
+        self._archboard_folder_id = ""
+        self._stack: list[tuple[str, str]] = [("root", tr("home.my_drive"))]
+
+        try:
+            root_entry = self.drive_client.ensure_default_root_folder(self.default_root_name)
+            self._archboard_folder_id = root_entry.file_id
+            self._stack = [("root", tr("home.my_drive")), (root_entry.file_id, root_entry.name)]
+        except Exception:
+            pass
 
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
@@ -389,6 +404,11 @@ class DriveFolderPickerDialog(QDialog):
         layout.addLayout(name_row)
 
         nav_row = QHBoxLayout()
+        btn_ab = QPushButton(self.default_root_name)
+        btn_ab.setObjectName("SecondaryBtn")
+        btn_ab.clicked.connect(self._go_archboard)
+        nav_row.addWidget(btn_ab)
+
         btn_my = QPushButton(tr("home.my_drive"))
         btn_my.setObjectName("SecondaryBtn")
         btn_my.clicked.connect(self._go_my_drive)
@@ -442,6 +462,19 @@ class DriveFolderPickerDialog(QDialog):
 
     def board_name(self) -> str:
         return self.name_edit.text().strip() or "Untitled Board"
+
+    def _go_archboard(self) -> None:
+        self._shared_mode = False
+        if self._archboard_folder_id:
+            self._stack = [("root", tr("home.my_drive")), (self._archboard_folder_id, self.default_root_name)]
+        else:
+            try:
+                root_entry = self.drive_client.ensure_default_root_folder(self.default_root_name)
+                self._archboard_folder_id = root_entry.file_id
+                self._stack = [("root", tr("home.my_drive")), (root_entry.file_id, root_entry.name)]
+            except Exception:
+                self._stack = [("root", tr("home.my_drive"))]
+        self._reload()
 
     def _go_my_drive(self) -> None:
         self._shared_mode = False

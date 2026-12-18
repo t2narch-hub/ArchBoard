@@ -37,6 +37,7 @@ class HomeTab(QWidget):
     open_local_path_requested = Signal(Path)
     open_local_picker_requested = Signal()
     open_drive_board_requested = Signal(str, str)  # drive_folder_id, board_name
+    delete_board_requested = Signal(str, str, str)  # source ("local"|"drive"|"recent_only"), target_id_or_path, display_name
     connect_drive_requested = Signal()
     disconnect_drive_requested = Signal()
     open_settings_requested = Signal()
@@ -172,9 +173,18 @@ class HomeTab(QWidget):
 
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText(tr("home.search_placeholder"))
-        self.search_edit.setMaximumWidth(270)
+        self.search_edit.setMaximumWidth(250)
         self.search_edit.returnPressed.connect(self.refresh_view)
         bar.addWidget(self.search_edit)
+
+        self.btn_delete = QPushButton(tr("ctx.delete"))
+        self.btn_delete.setObjectName("SecondaryBtn")
+        self.btn_delete.setIcon(make_tool_icon("delete", dark_mode=self._dark_mode, size=17))
+        self.btn_delete.setIconSize(QSize(17, 17))
+        self.btn_delete.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_delete.setEnabled(False)
+        self.btn_delete.clicked.connect(self._delete_selected_item)
+        bar.addWidget(self.btn_delete)
 
         self.btn_new_folder = QPushButton(tr("home.new_folder"))
         self.btn_new_folder.setObjectName("SecondaryBtn")
@@ -204,6 +214,9 @@ class HomeTab(QWidget):
         self.grid_list.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.grid_list.setWordWrap(True)
         self.grid_list.setSpacing(12)
+        self.grid_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.grid_list.customContextMenuRequested.connect(self._open_card_context_menu)
+        self.grid_list.itemSelectionChanged.connect(self._on_grid_selection_changed)
         self.grid_list.itemDoubleClicked.connect(self._on_item_activated)
         c_lay.addWidget(self.grid_list, 1)
 
@@ -406,6 +419,55 @@ class HomeTab(QWidget):
             entry = payload
             self.open_drive_board_requested.emit(entry.file_id, entry.display_name)
 
+    def _on_grid_selection_changed(self) -> None:
+        self.btn_delete.setEnabled(len(self.grid_list.selectedItems()) > 0)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Delete and self.grid_list.hasFocus() and self.grid_list.selectedItems():
+            self._delete_selected_item()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _open_card_context_menu(self, pos) -> None:
+        item = self.grid_list.itemAt(pos)
+        if item is None:
+            return
+        item.setSelected(True)
+        from PySide6.QtWidgets import QMenu
+
+        menu = QMenu(self)
+        act_open = menu.addAction(tr("home.open_board"))
+        act_del = menu.addAction(make_tool_icon("delete", dark_mode=self._dark_mode, size=16), tr("ctx.delete"))
+        chosen = menu.exec(self.grid_list.viewport().mapToGlobal(pos))
+        if chosen == act_open:
+            self._on_item_activated(item)
+        elif chosen == act_del:
+            self._delete_selected_item()
+
+    def _delete_selected_item(self) -> None:
+        items = self.grid_list.selectedItems()
+        if not items:
+            return
+        item = items[0]
+        kind, payload = item.data(Qt.ItemDataRole.UserRole)
+        if kind == "local_board":
+            p = Path(payload)
+            name = p.name[: -len(BOARD_FOLDER_SUFFIX)] if p.name.endswith(BOARD_FOLDER_SUFFIX) else p.name
+            self.delete_board_requested.emit("local", str(p), name)
+        elif kind == "drive_board":
+            entry: DriveEntry = payload
+            self.delete_board_requested.emit("drive", entry.file_id, entry.display_name)
+        elif kind == "drive_folder":
+            entry = payload
+            self.delete_board_requested.emit("drive", entry.file_id, entry.name)
+        elif kind == "recent":
+            name = payload.get("name", "Board")
+            if payload.get("source") == "drive" and payload.get("drive_folder_id"):
+                self.delete_board_requested.emit("drive", payload["drive_folder_id"], name)
+            elif payload.get("local_path"):
+                self.delete_board_requested.emit("local", payload["local_path"], name)
+
     def _drive_go_up(self) -> None:
         if len(self._drive_stack) > 1:
             self._drive_stack.pop()
@@ -415,7 +477,12 @@ class HomeTab(QWidget):
         if not self.drive_client:
             self.connect_drive_requested.emit()
             return
-        if self._mode.startswith("drive_") and self._drive_stack and self._drive_stack[-1][0] != "shared":
+        # Default into `ArchBoard/` folder unless the user explicitly navigated inside a subfolder!
+        if (
+            self._mode.startswith("drive_")
+            and self._drive_stack
+            and self._drive_stack[-1][0] not in ("root", "shared")
+        ):
             pid, pname = self._drive_stack[-1]
         else:
             default_entry = self.drive_client.ensure_default_root_folder(self.settings.default_drive_root_name)
@@ -450,6 +517,7 @@ class HomeTab(QWidget):
     def apply_theme(self, dark_mode: bool) -> None:
         self._dark_mode = dark_mode
         self.btn_settings.setIcon(make_tool_icon("settings", dark_mode=dark_mode, size=18))
+        self.btn_delete.setIcon(make_tool_icon("delete", dark_mode=dark_mode, size=17))
         self._rebuild_nav()
         self.refresh_view()
 
@@ -460,6 +528,7 @@ class HomeTab(QWidget):
         self.btn_new_drive.setText(tr("home.new_drive"))
         self.btn_open_local.setText(tr("home.open_local"))
         self.btn_settings.setText(tr("home.settings"))
+        self.btn_delete.setText(tr("ctx.delete"))
         self.btn_connect.setText(tr("home.connect_drive"))
         self.btn_disconnect.setText(tr("home.disconnect_drive"))
         self.search_edit.setPlaceholderText(tr("home.search_placeholder"))
