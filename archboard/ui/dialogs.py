@@ -321,7 +321,7 @@ class SettingsDialog(QDialog):
         drive_card.setObjectName("SettingsCard")
         dlay = QVBoxLayout(drive_card)
         dlay.setContentsMargins(20, 18, 20, 18)
-        dlay.setSpacing(12)
+        dlay.setSpacing(14)
 
         scope_row = QHBoxLayout()
         scope_row.setSpacing(12)
@@ -336,24 +336,53 @@ class SettingsDialog(QDialog):
         scope_row.addWidget(self.scope_combo, 1)
         dlay.addLayout(scope_row)
 
+        # Clean Material 3 Status Card (never exposes raw Temp\_MEI PyInstaller paths!)
+        self.oauth_status_card = QFrame()
+        self.oauth_status_card.setObjectName("OAuthStatusCard")
+        sc_lay = QVBoxLayout(self.oauth_status_card)
+        sc_lay.setContentsMargins(16, 14, 16, 14)
+        sc_lay.setSpacing(4)
         self.oauth_status_lbl = QLabel()
         self.oauth_status_lbl.setWordWrap(True)
-        dlay.addWidget(self.oauth_status_lbl)
+        self.oauth_sub_lbl = QLabel()
+        self.oauth_sub_lbl.setWordWrap(True)
+        sc_lay.addWidget(self.oauth_status_lbl)
+        sc_lay.addWidget(self.oauth_sub_lbl)
+        dlay.addWidget(self.oauth_status_card)
+
+        # Collapsible Advanced section (hidden by default when built-in OAuth is already ready)
+        adv_row = QHBoxLayout()
+        self.btn_toggle_adv = QPushButton("Advanced: Use custom client_secret.json...")
+        self.btn_toggle_adv.setObjectName("SecondaryBtn")
+        self.btn_toggle_adv.setFixedHeight(34)
+        self.btn_toggle_adv.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_toggle_adv.clicked.connect(self._toggle_advanced_oauth)
+        adv_row.addWidget(self.btn_toggle_adv)
+        adv_row.addStretch()
+        dlay.addLayout(adv_row)
+
+        self.adv_oauth_box = QWidget()
+        adv_lay = QVBoxLayout(self.adv_oauth_box)
+        adv_lay.setContentsMargins(0, 4, 0, 0)
+        adv_lay.setSpacing(10)
 
         import_row = QHBoxLayout()
         btn_import = QPushButton(tr("settings.import_secret"))
         btn_import.setObjectName("PrimaryBtn")
-        btn_import.setFixedHeight(38)
+        btn_import.setFixedHeight(36)
         btn_import.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_import.clicked.connect(self._import_secret)
         import_row.addWidget(btn_import)
         import_row.addStretch()
-        dlay.addLayout(import_row)
+        adv_lay.addLayout(import_row)
 
         guide = QTextEdit()
         guide.setReadOnly(True)
         guide.setPlainText(tr("settings.oauth_guide"))
-        dlay.addWidget(guide, 1)
+        guide.setMaximumHeight(130)
+        adv_lay.addWidget(guide)
+        dlay.addWidget(self.adv_oauth_box)
+        dlay.addStretch(1)
 
         self.stack.addWidget(drive_card)
         self._refresh_oauth_status()
@@ -399,16 +428,61 @@ class SettingsDialog(QDialog):
         self.btn_tab_general.setStyleSheet(active_qss if index == 0 else idle_qss)
         self.btn_tab_drive.setStyleSheet(active_qss if index == 1 else idle_qss)
 
+    def _toggle_advanced_oauth(self) -> None:
+        vis = not self.adv_oauth_box.isVisible()
+        self.adv_oauth_box.setVisible(vis)
+        self.btn_toggle_adv.setText(
+            "Hide Advanced OAuth Options" if vis else "Advanced: Use custom client_secret.json..."
+        )
+
     def _refresh_oauth_status(self) -> None:
         secret = self.oauth.client_secret_path()
+        muted_col = "#A6B0BF" if self._dark else "#555E6D"
         if secret:
-            self.oauth_status_lbl.setText(tr("settings.oauth_status_ok", path=str(secret)))
+            secret_str = str(secret)
+            is_builtin = "_MEI" in secret_str or secret.parent.name == "assets"
+            card_bg = "#1F362B" if self._dark else "#E6F4EA"
+            card_bd = "#2E5B45" if self._dark else "#B7DFC3"
             fg = "#8BD8A4" if self._dark else "#137333"
-            self.oauth_status_lbl.setStyleSheet(f"color: {fg}; font-weight: 600; background: transparent;")
+            self.oauth_status_card.setStyleSheet(
+                f"QFrame#OAuthStatusCard {{ background-color: {card_bg}; border: 1px solid {card_bd}; border-radius: 14px; }}"
+            )
+            if is_builtin:
+                self.oauth_status_lbl.setText("✓  Built-in Google Drive Sync is ready")
+                self.oauth_sub_lbl.setText(
+                    "Sign in with any Google account directly from the Home tab — no manual JSON setup needed."
+                )
+            else:
+                self.oauth_status_lbl.setText("✓  Custom Google Drive OAuth is configured")
+                self.oauth_sub_lbl.setText(f"Using custom file: {secret.name}")
+            self.oauth_status_lbl.setStyleSheet(
+                f"color: {fg}; font-size: 14px; font-weight: 600; background: transparent; border: none;"
+            )
+            self.oauth_sub_lbl.setStyleSheet(
+                f"color: {muted_col}; font-size: 12px; background: transparent; border: none;"
+            )
+            self.btn_toggle_adv.setVisible(True)
+            self.adv_oauth_box.setVisible(False)
+            self.btn_toggle_adv.setText("Advanced: Use custom client_secret.json...")
         else:
-            self.oauth_status_lbl.setText(tr("settings.oauth_status_missing"))
-            fg = "#FDBA74" if self._dark else "#B45309"
-            self.oauth_status_lbl.setStyleSheet(f"color: {fg}; font-weight: 500; background: transparent;")
+            card_bg = "#3F2E1A" if self._dark else "#FEF3C7"
+            card_bd = "#6B4E23" if self._dark else "#FCD34D"
+            fg = "#FDBA74" if self._dark else "#92400E"
+            self.oauth_status_card.setStyleSheet(
+                f"QFrame#OAuthStatusCard {{ background-color: {card_bg}; border: 1px solid {card_bd}; border-radius: 14px; }}"
+            )
+            self.oauth_status_lbl.setText("Google Drive OAuth JSON required (source mode)")
+            self.oauth_sub_lbl.setText(
+                "Import a Desktop OAuth client_secret.json below to connect your Google Drive."
+            )
+            self.oauth_status_lbl.setStyleSheet(
+                f"color: {fg}; font-size: 14px; font-weight: 600; background: transparent; border: none;"
+            )
+            self.oauth_sub_lbl.setStyleSheet(
+                f"color: {muted_col}; font-size: 12px; background: transparent; border: none;"
+            )
+            self.btn_toggle_adv.setVisible(False)
+            self.adv_oauth_box.setVisible(True)
 
     def _import_secret(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(

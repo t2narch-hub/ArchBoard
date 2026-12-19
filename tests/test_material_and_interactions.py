@@ -112,6 +112,13 @@ def test_material_widgets_and_tab_rename(qapp, tmp_path: Path, monkeypatch):
     chip._close_btn.click()
     assert win.tabs.count() == 1
 
+    # Quick Light/Dark Mode toggle button beside Settings works cleanly
+    assert win.settings.theme == "light"
+    win.tabs.tab_strip.btn_theme.click()
+    assert win.settings.theme == "dark"
+    win.tabs.tab_strip.btn_theme.click()
+    assert win.settings.theme == "light"
+
     # Re-open and delete local board directly from Home / MainWindow
     win.open_local_board(board_dir)
     assert win.tabs.count() == 2

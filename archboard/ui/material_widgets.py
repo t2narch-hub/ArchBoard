@@ -569,6 +569,7 @@ class MaterialTabStrip(QFrame):
     tab_close_requested = Signal(int)
     tab_double_clicked = Signal(int)
     new_tab_clicked = Signal()
+    theme_toggle_clicked = Signal()
     settings_clicked = Signal()
 
     def __init__(self, dark_mode: bool = False, parent=None) -> None:
@@ -592,6 +593,14 @@ class MaterialTabStrip(QFrame):
         self._lay.addWidget(self.btn_plus, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self._lay.addStretch(1)
+
+        # Quick Light/Dark Mode toggle button right beside Settings
+        self.btn_theme = QToolButton()
+        self.btn_theme.setFixedSize(34, 34)
+        self.btn_theme.setIconSize(QSize(18, 18))
+        self.btn_theme.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_theme.clicked.connect(self.theme_toggle_clicked.emit)
+        self._lay.addWidget(self.btn_theme, 0, Qt.AlignmentFlag.AlignVCenter)
 
         # Settings icon button cleanly anchored on far right
         self.btn_settings = QToolButton()
@@ -694,8 +703,13 @@ class MaterialTabStrip(QFrame):
             f"QToolButton:hover {{ background-color: {hover}; }}"
         )
         self.btn_plus.setStyleSheet(btn_qss)
+        self.btn_theme.setStyleSheet(btn_qss)
         self.btn_settings.setStyleSheet(btn_qss)
         self.btn_plus.setIcon(make_tool_icon("plus", dark_mode=dark_mode, size=18, color_override=fg))
+        theme_icon = "sun" if dark_mode else "moon"
+        theme_col = "#FCD34D" if dark_mode else muted
+        self.btn_theme.setIcon(make_tool_icon(theme_icon, dark_mode=dark_mode, size=18, color_override=theme_col))
+        self.btn_theme.setToolTip("Switch to Light Mode" if dark_mode else "Switch to Dark Mode")
         self.btn_settings.setIcon(make_tool_icon("settings", dark_mode=dark_mode, size=18, color_override=muted))
         for c in self._chips:
             c.refresh_theme(dark_mode)

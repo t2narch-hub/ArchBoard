@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 from pathlib import Path
 
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
@@ -127,6 +128,7 @@ class MainWindow(QMainWindow):
         self.tabs.tab_strip.tab_close_requested.connect(self._close_tab)
         self.tabs.tab_strip.tab_double_clicked.connect(self._on_tab_double_clicked)
         self.tabs.tab_strip.new_tab_clicked.connect(self.create_new_local_board)
+        self.tabs.tab_strip.theme_toggle_clicked.connect(self.toggle_theme)
         self.tabs.tab_strip.settings_clicked.connect(self.open_settings)
         self.tabs.tab_strip.btn_plus.setToolTip(tr("tab.new_board"))
         self.tabs.tab_strip.btn_settings.setToolTip(tr("home.settings"))
@@ -530,11 +532,36 @@ class MainWindow(QMainWindow):
             self._apply_theme()
             self._retranslate_all()
 
+    def toggle_theme(self) -> None:
+        self.settings.theme = "light" if self.settings.theme == "dark" else "dark"
+        self.settings.save()
+        self._apply_theme()
+
+    def _apply_windows_titlebar_theme(self, dark: bool) -> None:
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+
+            hwnd = int(self.winId())
+            val = ctypes.c_int(1 if dark else 0)
+            dwmapi = ctypes.windll.dwmapi
+            # DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Win10 20H1+ / Win11), fallback 19
+            if dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(val), ctypes.sizeof(val)) != 0:
+                dwmapi.DwmSetWindowAttribute(hwnd, 19, ctypes.byref(val), ctypes.sizeof(val))
+        except Exception:
+            pass
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._apply_windows_titlebar_theme(self.settings.theme == "dark")
+
     def _apply_theme(self) -> None:
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(get_stylesheet(self.settings.theme))
         dark = self.settings.theme == "dark"
+        self._apply_windows_titlebar_theme(dark)
         self.tabs.refresh_theme(dark)
         self.home_tab.apply_theme(dark)
         for i in range(1, self.tabs.count()):

@@ -282,6 +282,16 @@ QFrame#MaterialStepper {
     border: 1px solid #C9D3E2;
     border-radius: 18px;
 }
+QSplitter::handle {
+    background-color: transparent;
+}
+QSplitter::handle:horizontal {
+    width: 6px;
+}
+QSplitter::handle:hover {
+    background-color: rgba(26, 115, 232, 0.16);
+    border-radius: 3px;
+}
 """
 
 DARK_QSS = """
@@ -509,6 +519,16 @@ QFrame#MaterialStepper {
     background-color: #3A404B;
     border: 1px solid #495160;
     border-radius: 18px;
+}
+QSplitter::handle {
+    background-color: transparent;
+}
+QSplitter::handle:horizontal {
+    width: 6px;
+}
+QSplitter::handle:hover {
+    background-color: rgba(138, 180, 248, 0.22);
+    border-radius: 3px;
 }
 """
 

@@ -228,6 +228,8 @@ class HomeTab(QWidget):
 
         # Main split: Sidebar + Content Browser
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(6)
+        splitter.setChildrenCollapsible(False)
         root.addWidget(splitter, 1)
 
         sidebar = QWidget()

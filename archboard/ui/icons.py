@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 
@@ -83,7 +85,6 @@ def make_tool_icon(name: str, dark_mode: bool = False, size: int = 24, color_ove
         p.drawEllipse(QPointF(12, 12), 3.4, 3.4)
         p.drawEllipse(QPointF(12, 12), 7.6, 7.6)
         for deg in range(0, 360, 45):
-            import math
             rad = math.radians(deg)
             p.drawLine(QPointF(12 + 7.4 * math.cos(rad), 12 + 7.4 * math.sin(rad)), QPointF(12 + 9.6 * math.cos(rad), 12 + 9.6 * math.sin(rad)))
     elif name == "plus":
@@ -225,6 +226,21 @@ def make_tool_icon(name: str, dark_mode: bool = False, size: int = 24, color_ove
             p.setBrush(QBrush(QColor(col)))
             p.setPen(Qt.PenStyle.NoPen)
             p.drawEllipse(pt, 1.6, 1.6)
+    elif name == "sun":
+        p.drawEllipse(QPointF(12, 12), 4.0, 4.0)
+        for deg in range(0, 360, 45):
+            rad = math.radians(deg)
+            p.drawLine(
+                QPointF(12 + 6.5 * math.cos(rad), 12 + 6.5 * math.sin(rad)),
+                QPointF(12 + 9.0 * math.cos(rad), 12 + 9.0 * math.sin(rad)),
+            )
+    elif name == "moon":
+        path = QPainterPath()
+        path.moveTo(19.5, 14.5)
+        path.arcTo(QRectF(4.0, 4.0, 16.0, 16.0), -20, -250)
+        path.arcTo(QRectF(9.0, 3.0, 12.5, 12.5), 115, 145)
+        path.closeSubpath()
+        p.drawPath(path)
     else:
         p.drawEllipse(QPointF(12, 12), 6, 6)
 
