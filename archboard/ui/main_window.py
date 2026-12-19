@@ -169,10 +169,28 @@ class MainWindow(QMainWindow):
         _bind("Ctrl+D", self._active_duplicate)
         _bind("Ctrl+W", self._close_active_tab)
         _bind("Ctrl+0", self._active_fit_all)
+        _bind("Ctrl+F", self._active_find)
+        _bind("F3", self._active_find_next)
+        _bind("Shift+F3", self._active_find_prev)
 
     def _current_board_tab(self) -> BoardTab | None:
         w = self.tabs.currentWidget()
         return w if isinstance(w, BoardTab) else None
+
+    def _active_find(self) -> None:
+        t = self._current_board_tab()
+        if t:
+            t.open_find_bar()
+
+    def _active_find_next(self) -> None:
+        t = self._current_board_tab()
+        if t and t.find_bar.isVisible():
+            t.find_next()
+
+    def _active_find_prev(self) -> None:
+        t = self._current_board_tab()
+        if t and t.find_bar.isVisible():
+            t.find_prev()
 
     def _active_save_sync(self) -> None:
         t = self._current_board_tab()

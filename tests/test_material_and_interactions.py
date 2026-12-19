@@ -127,3 +127,77 @@ def test_material_widgets_and_tab_rename(qapp, tmp_path: Path, monkeypatch):
     assert not board_dir.exists()
     win.close()
 
+
+def test_smart_alignment_during_resize(qapp, tmp_path: Path):
+    board_dir, doc = create_board_package(tmp_path, "Resize Align Test")
+    scene = BoardScene(doc, board_dir)
+
+    neighbor = BoardItem(id="nbr", kind="shape", x=100.0, y=100.0, width=250.0, height=180.0)
+    target = BoardItem(id="tgt", kind="shape", x=100.0, y=340.0, width=200.0, height=120.0)
+    scene.push_add_command([neighbor, target], "Setup Resize Align")
+
+    # Drag right edge ("r") near neighbor's right edge (350.0): proposed right = 346.0 -> snap_dx = +4.0
+    dx, dy, guides = scene.compute_resize_snap("tgt", QRectF(100.0, 340.0, 246.0, 120.0), {"r"}, threshold=8.0)
+    assert abs(dx - 4.0) < 1e-4
+    assert dy == 0.0
+    assert len(guides) == 1 and guides[0][0] == "v" and abs(guides[0][1] - 350.0) < 1e-4
+
+    # Drag corner ("br") near another object's right=350 & bottom=500
+    other = BoardItem(id="oth", kind="shape", x=420.0, y=340.0, width=140.0, height=160.0)  # bottom=500
+    scene.push_add_command([other], "Add Other")
+    dx2, dy2, guides2 = scene.compute_resize_snap("tgt", QRectF(100.0, 340.0, 253.0, 156.0), {"r", "b"}, threshold=8.0)
+    assert abs(dx2 - (-3.0)) < 1e-4
+    assert abs(dy2 - 4.0) < 1e-4
+    assert any(g[0] == "v" and abs(g[1] - 350.0) < 1e-4 for g in guides2)
+    assert any(g[0] == "h" and abs(g[1] - 500.0) < 1e-4 for g in guides2)
+
+
+def test_ctrl_f_find_highlight_and_auto_zoom(qapp, tmp_path: Path, monkeypatch):
+    import pymupdf as fitz
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "appdata"))
+    # Create a real architectural vector PDF with uppercase GR-01 labels
+    pdf_path = tmp_path / "drainage_plan.pdf"
+    pdoc = fitz.open()
+    page = pdoc.new_page(width=842, height=595)
+    page.insert_text((90, 120), "300MM WIDE DRAIN GR-01", fontsize=14)
+    page.insert_text((560, 460), "PROPOSED OUTLET GR-01", fontsize=14)
+    pdoc.save(str(pdf_path))
+    pdoc.close()
+
+    settings = AppSettings.load()
+    win = MainWindow(settings)
+    win.resize(1200, 760)
+    board_dir, _doc = create_board_package(tmp_path / "boards", "Find Test")
+    win.open_local_board(board_dir)
+    tab = win.tabs.widget(1)
+
+    tab.scene.insert_pdf_pages(pdf_path, [0], QPointF(0.0, 0.0))
+    sticky = BoardItem(kind="sticky", x=920.0, y=40.0, width=220.0, height=140.0, data={"text": "Check gr-01 invert level"})
+    tbox = BoardItem(kind="text", x=920.0, y=240.0, width=220.0, height=50.0, data={"text": "GR-01 Detail Note"})
+    tab.scene.push_add_command([sticky, tbox], "Add Notes")
+
+    # Case-insensitive search ("gr-01") finds both PDF vector matches + sticky + text box = 4 hits
+    tab.open_find_bar()
+    tab.find_bar.input_edit.setText("gr-01")
+    tab._on_find_query("gr-01")
+    assert len(tab._find_matches) == 4
+    assert tab.find_bar.count_lbl.text() == "1 / 4"
+    assert len(tab.scene._find_matches) == 4
+    assert tab.scene._active_find_index == 0
+
+    first_center = tab.view.mapToScene(tab.view.viewport().rect().center())
+    tab.find_next()
+    assert tab.find_bar.count_lbl.text() == "2 / 4"
+    assert tab.scene._active_find_index == 1
+    second_center = tab.view.mapToScene(tab.view.viewport().rect().center())
+    # Auto-zoom moved viewport center cleanly to the second match
+    assert (second_center - first_center).manhattanLength() > 20.0
+
+    tab.find_prev()
+    assert tab.find_bar.count_lbl.text() == "1 / 4"
+
+    tab.find_bar.close_bar()
+    assert len(tab.scene._find_matches) == 0
+    win.close()
+

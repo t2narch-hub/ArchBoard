@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import pymupdf as fitz
 from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QUndoStack
+from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPolygonF, QUndoStack
 from PySide6.QtWidgets import QGraphicsScene
 
 from archboard.canvas.items import (
@@ -31,6 +33,17 @@ from archboard.themes import CANVAS_BACKGROUNDS
 
 # Huge logical scene bounds simulating an infinite canvas
 INFINITE_EXTENT = 400_000.0
+
+
+@dataclass
+class FindMatch:
+    """Single text search hit on the infinite canvas (PDF vector text or canvas text/note/callout/frame)."""
+
+    item_id: str
+    kind: str
+    quad: QPolygonF
+    bounding_rect: QRectF
+    snippet: str = ""
 
 
 class BoardScene(QGraphicsScene):
@@ -59,6 +72,8 @@ class BoardScene(QGraphicsScene):
         self.graphics_items: dict[str, BaseBoardGraphicsItem] = {}
         self._connector_ids: set[str] = set()
         self._align_guides: list[tuple[str, float, float, float, str]] = []
+        self._find_matches: list[FindMatch] = []
+        self._active_find_index: int = -1
 
         self.ruler = RulerGraphicsItem()
         self.ruler.setVisible(False)
@@ -148,23 +163,241 @@ class BoardScene(QGraphicsScene):
             guides.append(best_y_guide)
         return best_dx, best_dy, guides
 
+    def compute_resize_snap(
+        self,
+        item_id: str,
+        proposed_rect: QRectF,
+        active_edges: set[str],
+        threshold: float = 8.0,
+    ) -> tuple[float, float, list[tuple[str, float, float, float, str]]]:
+        """Snap actively resized edge(s) (`l`, `r`, `t`, `b`) against outer bounding boxes of nearby objects."""
+        ml, mt = proposed_rect.left(), proposed_rect.top()
+        mr, mb = proposed_rect.right(), proposed_rect.bottom()
+
+        best_dx_abs = threshold + 1.0
+        best_dx = 0.0
+        best_x_guide: tuple[str, float, float, float, str] | None = None
+
+        best_dy_abs = threshold + 1.0
+        best_dy = 0.0
+        best_y_guide: tuple[str, float, float, float, str] | None = None
+
+        check_x = "l" in active_edges or "r" in active_edges
+        check_y = "t" in active_edges or "b" in active_edges
+        cur_x = ml if "l" in active_edges else mr
+        cur_y = mt if "t" in active_edges else mb
+
+        margin = 28.0
+        for iid, gitem in self.graphics_items.items():
+            if iid == item_id or gitem.model.deleted or gitem.model.kind == "connector":
+                continue
+            b = gitem.model.bounding_rect()
+            ol, ot, or_, ob = b[0], b[1], b[2], b[3]
+
+            if check_x:
+                for tgt_x in (ol, or_):
+                    diff = tgt_x - cur_x
+                    ad = abs(diff)
+                    if ad <= threshold and ad < best_dx_abs:
+                        best_dx_abs = ad
+                        best_dx = diff
+                        best_x_guide = ("v", tgt_x, min(mt, ot) - margin, max(mb, ob) + margin, "edge")
+
+            if check_y:
+                for tgt_y in (ot, ob):
+                    diff = tgt_y - cur_y
+                    ad = abs(diff)
+                    if ad <= threshold and ad < best_dy_abs:
+                        best_dy_abs = ad
+                        best_dy = diff
+                        best_y_guide = ("h", tgt_y, min(ml, ol) - margin, max(mr, or_) + margin, "edge")
+
+        guides: list[tuple[str, float, float, float, str]] = []
+        if best_x_guide is not None:
+            guides.append(best_x_guide)
+        if best_y_guide is not None:
+            guides.append(best_y_guide)
+        return best_dx, best_dy, guides
+
+    # ------------------------------------------------------------------
+    # Quick Find (Ctrl+F) — case-insensitive across PDFs & canvas text
+    # ------------------------------------------------------------------
+
+    def search_text(self, query: str) -> list[FindMatch]:
+        """Search all pinned PDF pages, sticky notes, text boxes, callouts, and frames (case-insensitive)."""
+        q = query.strip()
+        if not q:
+            return []
+        q_fold = q.casefold()
+        matches: list[FindMatch] = []
+
+        # Deterministic reading order: top-to-bottom, left-to-right
+        ordered_items = sorted(
+            (g for g in self.graphics_items.values() if not g.model.deleted),
+            key=lambda g: (round(g.model.bounding_rect()[1] / 60.0), g.model.bounding_rect()[0]),
+        )
+
+        # Open each unique PDF asset at most once during a search pass
+        open_pdfs: dict[str, fitz.Document] = {}
+        try:
+            for gitem in ordered_items:
+                m = gitem.model
+                if m.kind == "pdf_page":
+                    asset_hash = str(m.data.get("asset_hash", ""))
+                    if not asset_hash:
+                        continue
+                    pdf_doc = open_pdfs.get(asset_hash)
+                    if pdf_doc is None:
+                        pdf_path = self.asset_store.resolve(asset_hash)
+                        if not pdf_path or not pdf_path.is_file():
+                            continue
+                        try:
+                            pdf_doc = fitz.open(str(pdf_path))
+                            open_pdfs[asset_hash] = pdf_doc
+                        except Exception:
+                            continue
+                    page_idx = int(m.data.get("page_index", 0))
+                    if page_idx < 0 or page_idx >= len(pdf_doc):
+                        continue
+                    page = pdf_doc[page_idx]
+                    pr = page.rect
+                    pw = max(1e-6, float(pr.width))
+                    ph = max(1e-6, float(pr.height))
+                    crop = m.data.get("crop", [0.0, 0.0, 1.0, 1.0])
+                    cx, cy = float(crop[0]), float(crop[1])
+                    cw, ch = max(1e-6, float(crop[2])), max(1e-6, float(crop[3]))
+
+                    try:
+                        quads = page.search_for(q, quads=True)
+                    except Exception:
+                        quads = []
+
+                    for quad in quads:
+                        # Skip matches completely outside the visible crop rectangle
+                        qr = quad.rect
+                        nx0 = (qr.x0 - pr.x0) / pw
+                        ny0 = (qr.y0 - pr.y0) / ph
+                        nx1 = (qr.x1 - pr.x0) / pw
+                        ny1 = (qr.y1 - pr.y0) / ph
+                        if nx1 < cx or nx0 > cx + cw or ny1 < cy or ny0 > cy + ch:
+                            continue
+
+                        pts_scene: list[QPointF] = []
+                        for corner in (quad.ul, quad.ur, quad.lr, quad.ll):
+                            nx = (float(corner.x) - pr.x0) / pw
+                            ny = (float(corner.y) - pr.y0) / ph
+                            lx = ((nx - cx) / cw) * max(10.0, float(m.width))
+                            ly = ((ny - cy) / ch) * max(10.0, float(m.height))
+                            pts_scene.append(gitem.mapToScene(QPointF(lx, ly)))
+                        poly = QPolygonF(pts_scene)
+                        matches.append(
+                            FindMatch(
+                                item_id=m.id,
+                                kind="pdf_page",
+                                quad=poly,
+                                bounding_rect=poly.boundingRect(),
+                                snippet=q,
+                            )
+                        )
+
+                elif m.kind in ("sticky", "text", "callout", "frame"):
+                    raw = str(m.data.get("title", "") if m.kind == "frame" else m.data.get("text", ""))
+                    if not raw or q_fold not in raw.casefold():
+                        continue
+                    if m.kind == "callout":
+                        bp = m.data.get("box_pt", [m.x + 120.0, m.y - 70.0])
+                        bw = float(m.data.get("box_w", 190.0))
+                        bh = float(m.data.get("box_h", 64.0))
+                        local_rect = QRectF(bp[0], bp[1], bw, bh)
+                    elif m.kind == "frame":
+                        title_w = max(110.0, min(360.0, len(raw) * 9.5 + 32.0))
+                        local_rect = QRectF(0.0, -28.0, title_w, 24.0)
+                    else:
+                        local_rect = gitem.content_rect()
+                    poly = gitem.mapToScene(local_rect)
+                    matches.append(
+                        FindMatch(
+                            item_id=m.id,
+                            kind=m.kind,
+                            quad=poly,
+                            bounding_rect=poly.boundingRect(),
+                            snippet=raw.strip()[:48],
+                        )
+                    )
+        finally:
+            for doc in open_pdfs.values():
+                try:
+                    doc.close()
+                except Exception:
+                    pass
+
+        return matches
+
+    def set_find_highlights(self, matches: list[FindMatch], active_index: int) -> None:
+        self._find_matches = list(matches)
+        self._active_find_index = active_index
+        self.update()
+
+    def clear_find_highlights(self) -> None:
+        if self._find_matches or self._active_find_index != -1:
+            self._find_matches = []
+            self._active_find_index = -1
+            self.update()
+
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
         super().drawForeground(painter, rect)
-        if not self._align_guides:
+        if not self._align_guides and not self._find_matches:
             return
         painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        for orient, coord, span_a, span_b, kind in self._align_guides:
-            if kind == "center":
-                pen = QPen(QColor("#1A73E8"), 1.5, Qt.PenStyle.DashLine)
-            else:
-                pen = QPen(QColor("#E91E63"), 1.5, Qt.PenStyle.SolidLine)
-            pen.setCosmetic(True)
-            painter.setPen(pen)
-            if orient == "v":
-                painter.drawLine(QPointF(coord, span_a), QPointF(coord, span_b))
-            else:
-                painter.drawLine(QPointF(span_a, coord), QPointF(span_b, coord))
+
+        # 1. Text search highlights (Ctrl+F)
+        if self._find_matches:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            inactive_fill = QBrush(QColor(56, 189, 248, 95))
+            inactive_pen = QPen(QColor("#0284C7"), 1.6)
+            inactive_pen.setCosmetic(True)
+
+            active_fill = QBrush(QColor(250, 204, 21, 145))
+            active_pen = QPen(QColor("#EA580C"), 2.4)
+            active_pen.setCosmetic(True)
+            halo_pen = QPen(QColor("#1A73E8"), 2.0)
+            halo_pen.setCosmetic(True)
+
+            for idx, hit in enumerate(self._find_matches):
+                if not hit.bounding_rect.intersects(rect.adjusted(-40, -40, 40, 40)):
+                    continue
+                if idx == self._active_find_index:
+                    continue
+                painter.setBrush(inactive_fill)
+                painter.setPen(inactive_pen)
+                painter.drawPolygon(hit.quad)
+
+            if 0 <= self._active_find_index < len(self._find_matches):
+                active = self._find_matches[self._active_find_index]
+                # Draw subtle outer focus halo so tiny architectural PDF text pops instantly
+                pad = max(3.0, min(active.bounding_rect.width(), active.bounding_rect.height()) * 0.18)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(halo_pen)
+                painter.drawRoundedRect(active.bounding_rect.adjusted(-pad, -pad, pad, pad), 3.0, 3.0)
+                painter.setBrush(active_fill)
+                painter.setPen(active_pen)
+                painter.drawPolygon(active.quad)
+
+        # 2. Smart Alignment Guides (Move & Resize/Scale)
+        if self._align_guides:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            for orient, coord, span_a, span_b, kind in self._align_guides:
+                if kind == "center":
+                    pen = QPen(QColor("#1A73E8"), 1.5, Qt.PenStyle.DashLine)
+                else:
+                    pen = QPen(QColor("#E91E63"), 1.5, Qt.PenStyle.SolidLine)
+                pen.setCosmetic(True)
+                painter.setPen(pen)
+                if orient == "v":
+                    painter.drawLine(QPointF(coord, span_a), QPointF(coord, span_b))
+                else:
+                    painter.drawLine(QPointF(span_a, coord), QPointF(span_b, coord))
+
         painter.restore()
 
     def _emit_selection_changed(self) -> None:

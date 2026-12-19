@@ -241,6 +241,13 @@ def make_tool_icon(name: str, dark_mode: bool = False, size: int = 24, color_ove
         path.arcTo(QRectF(9.0, 3.0, 12.5, 12.5), 115, 145)
         path.closeSubpath()
         p.drawPath(path)
+    elif name == "search":
+        p.drawEllipse(QPointF(10.5, 10.5), 6.2, 6.2)
+        p.drawLine(QPointF(15.2, 15.2), QPointF(20.0, 20.0))
+    elif name == "chevron_left":
+        p.drawPolyline(QPolygonF([QPointF(15.0, 6.0), QPointF(9.0, 12.0), QPointF(15.0, 18.0)]))
+    elif name == "chevron_right":
+        p.drawPolyline(QPolygonF([QPointF(9.0, 6.0), QPointF(15.0, 12.0), QPointF(9.0, 18.0)]))
     else:
         p.drawEllipse(QPointF(12, 12), 6, 6)
 

@@ -183,6 +183,23 @@ class InfiniteCanvasView(QGraphicsView):
         self._save_viewport_to_doc()
         self.zoom_changed.emit(self.current_zoom())
 
+    def focus_find_rect(self, rect: QRectF) -> None:
+        """Auto-zoom and center smoothly onto a Ctrl+F text match with comfortable architectural context."""
+        ctx_w = max(rect.width() * 11.0, 420.0)
+        ctx_h = max(rect.height() * 11.0, 290.0)
+        c = rect.center()
+        ctx_rect = QRectF(c.x() - ctx_w * 0.5, c.y() - ctx_h * 0.5, ctx_w, ctx_h)
+        self.fitInView(ctx_rect, Qt.AspectRatioMode.KeepAspectRatio)
+        z = self.current_zoom()
+        if z > 2.6:
+            self.set_zoom(2.6)
+        elif z < 0.45:
+            self.set_zoom(0.45)
+        self.centerOn(c)
+        self._save_viewport_to_doc()
+        self.zoom_changed.emit(self.current_zoom())
+        self.board_scene.update()
+
     def visible_scene_rect(self) -> QRectF:
         return self.mapToScene(self.viewport().rect()).boundingRect()
 

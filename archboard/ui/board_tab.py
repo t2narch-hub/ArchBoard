@@ -39,7 +39,7 @@ from archboard.ui.icons import make_bg_chip_icon, make_tool_icon
 from archboard.ui.material_widgets import MaterialDropdown
 from archboard.ui.minimap import MinimapFrameDrawer
 from archboard.ui.pdf_picker import PdfPagePickerDialog
-from archboard.ui.toolbars import ContextSelectionBar, FloatingToolDock
+from archboard.ui.toolbars import ContextSelectionBar, FloatingFindBar, FloatingToolDock
 
 
 def _pill_shadow(w: QFrame, dark: bool) -> None:
@@ -70,6 +70,8 @@ class BoardTab(QWidget):
         self._last_sync_code = "synced" if drive_folder_id else "local_only"
         self._last_sync_detail = ""
         self._dividers: list[QFrame] = []
+        self._find_matches: list = []
+        self._find_index: int = -1
 
         self.scene = BoardScene(document, self.board_dir, self)
         self.view = InfiniteCanvasView(self.scene, self)
@@ -192,16 +194,25 @@ class BoardTab(QWidget):
 
         tr_lay.addWidget(self._divider())
 
+        self.btn_find = self._icon_btn("search", "Find Text (Ctrl+F)", self.open_find_bar, 38, icon_sz=19)
+        tr_lay.addWidget(self.btn_find)
+
         self.btn_minimap = self._icon_btn("minimap", tr("action.minimap"), self._toggle_drawer, 38, checkable=True)
         tr_lay.addWidget(self.btn_minimap)
 
-        # Contextual selection bar & Floating bottom tool dock
+        # Contextual selection bar, Floating Find bar & Floating bottom tool dock
         self.context_bar = ContextSelectionBar(self.scene, dark_mode=dark, parent=self.view)
+        self.find_bar = FloatingFindBar(dark_mode=dark, parent=self.view)
         self.tool_dock = FloatingToolDock(dark_mode=dark, parent=self.view)
         self.drawer = MinimapFrameDrawer(self.scene, self.view, self.view)
         self.drawer.hide()
 
         # Connect signals
+        self.find_bar.query_changed.connect(self._on_find_query)
+        self.find_bar.find_next_requested.connect(self.find_next)
+        self.find_bar.find_prev_requested.connect(self.find_prev)
+        self.find_bar.closed.connect(self._on_find_closed)
+
         self.tool_dock.tool_selected.connect(self.view.set_tool)
         self.tool_dock.ruler_toggled.connect(self._on_ruler_toggled)
         self.tool_dock.insert_image_clicked.connect(self.pick_and_insert_images)
@@ -280,6 +291,10 @@ class BoardTab(QWidget):
         self.top_right_pill.adjustSize()
         self.top_right_pill.move(max(margin, vw - self.top_right_pill.width() - margin), margin)
 
+        self.find_bar.adjustSize()
+        fb_y = margin + self.top_right_pill.height() + 10
+        self.find_bar.move(max(margin, vw - self.find_bar.width() - margin), fb_y)
+
         self.context_bar.adjustSize()
         cx = max(margin, (vw - self.context_bar.width()) // 2)
         self.context_bar.move(cx, margin + self.top_left_pill.height() + 12)
@@ -290,9 +305,72 @@ class BoardTab(QWidget):
         self.tool_dock.move(dx, dy)
 
         if self.drawer.isVisible():
-            top_y = margin + self.top_right_pill.height() + 12
-            drawer_h = max(260, dy - top_y - 12)
+            top_y = (fb_y + self.find_bar.height() + 10) if self.find_bar.isVisible() else (margin + self.top_right_pill.height() + 12)
+            drawer_h = max(240, dy - top_y - 12)
             self.drawer.setGeometry(vw - self.drawer.width() - margin, top_y, self.drawer.width(), drawer_h)
+
+    # ------------------------------------------------------------------
+    # Ctrl+F Quick Find, Highlight & Auto-Zoom
+    # ------------------------------------------------------------------
+
+    def open_find_bar(self) -> None:
+        self.find_bar.open_and_focus()
+        self._reposition_overlays()
+        q = self.find_bar.query()
+        if q:
+            self._on_find_query(q)
+
+    def _on_find_query(self, query: str) -> None:
+        self.find_bar._debounce.stop()
+        if not query:
+            self._find_matches = []
+            self._find_index = -1
+            self.scene.clear_find_highlights()
+            self.find_bar.set_match_status(0, -1, has_query=False)
+            self._reposition_overlays()
+            return
+        self._find_matches = self.scene.search_text(query)
+        if self._find_matches:
+            self._find_index = 0
+            self.scene.set_find_highlights(self._find_matches, 0)
+            self.find_bar.set_match_status(len(self._find_matches), 0, has_query=True)
+            self.view.focus_find_rect(self._find_matches[0].bounding_rect)
+        else:
+            self._find_index = -1
+            self.scene.clear_find_highlights()
+            self.find_bar.set_match_status(0, -1, has_query=True)
+        self._reposition_overlays()
+
+    def find_next(self) -> None:
+        if not self._find_matches:
+            q = self.find_bar.query()
+            if q:
+                self._on_find_query(q)
+            return
+        self._find_index = (self._find_index + 1) % len(self._find_matches)
+        self.scene.set_find_highlights(self._find_matches, self._find_index)
+        self.find_bar.set_match_status(len(self._find_matches), self._find_index, has_query=True)
+        self.view.focus_find_rect(self._find_matches[self._find_index].bounding_rect)
+        self._reposition_overlays()
+
+    def find_prev(self) -> None:
+        if not self._find_matches:
+            q = self.find_bar.query()
+            if q:
+                self._on_find_query(q)
+            return
+        self._find_index = (self._find_index - 1) % len(self._find_matches)
+        self.scene.set_find_highlights(self._find_matches, self._find_index)
+        self.find_bar.set_match_status(len(self._find_matches), self._find_index, has_query=True)
+        self.view.focus_find_rect(self._find_matches[self._find_index].bounding_rect)
+        self._reposition_overlays()
+
+    def _on_find_closed(self) -> None:
+        self._find_matches = []
+        self._find_index = -1
+        self.scene.clear_find_highlights()
+        self._reposition_overlays()
+        self.view.setFocus()
 
     def set_drive_client(self, client: DriveClient | None) -> None:
         self.drive_client = client
@@ -636,6 +714,7 @@ class BoardTab(QWidget):
         self.btn_export.setIcon(make_tool_icon("export", dark_mode=dark_mode, size=18))
         self.btn_z_out.setIcon(make_tool_icon("minus", dark_mode=dark_mode, size=18))
         self.btn_z_in.setIcon(make_tool_icon("plus", dark_mode=dark_mode, size=18))
+        self.btn_find.setIcon(make_tool_icon("search", dark_mode=dark_mode, size=19))
         self.btn_minimap.setIcon(make_tool_icon("minimap", dark_mode=dark_mode, size=20))
 
         self.btn_undo.setToolTip(tr("action.undo"))
@@ -648,6 +727,7 @@ class BoardTab(QWidget):
 
         self.bg_dropdown.refresh_theme(dark_mode)
         self._populate_bg_dropdown()
+        self.find_bar.refresh_theme(dark_mode)
         self.tool_dock.refresh_theme(dark_mode)
         self.tool_dock.retranslate()
         self.context_bar.refresh_theme(dark_mode)

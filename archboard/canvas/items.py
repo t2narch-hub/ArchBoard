@@ -441,6 +441,63 @@ class BaseBoardGraphicsItem(QGraphicsObject):
                 if "l" in (h or ""):
                     new_x = snap.x + (snap.width - new_w)
 
+        # Smart bounding-box alignment snapping while scaling/resizing (hold Alt to disable)
+        alt_free = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+        if not alt_free and abs(snap.rotation % 360.0) < 0.5:
+            active_edges = {c for c in ("l", "r", "t", "b") if c in (h or "")}
+            snap_dx, snap_dy, guides = self.board_scene.compute_resize_snap(
+                self.item_id,
+                QRectF(new_x, new_y, new_w, new_h),
+                active_edges,
+                threshold=self._view_snap_threshold(),
+            )
+            has_x = any(g[0] == "v" for g in guides)
+            has_y = any(g[0] == "h" for g in guides)
+
+            if keep_aspect and (has_x or has_y):
+                # Snap along the closer axis and preserve exact aspect ratio from the opposite corner
+                use_x = has_x and (not has_y or abs(snap_dx) <= abs(snap_dy))
+                if use_x:
+                    if "r" in active_edges:
+                        new_w = max(min_size, new_w + snap_dx)
+                    elif "l" in active_edges:
+                        old_r = new_x + new_w
+                        new_w = max(min_size, old_r - (new_x + snap_dx))
+                        new_x = old_r - new_w
+                    new_h = max(min_size, new_w / aspect)
+                    if "t" in active_edges:
+                        new_y = snap.y + (snap.height - new_h)
+                    guides = [g for g in guides if g[0] == "v"]
+                else:
+                    if "b" in active_edges:
+                        new_h = max(min_size, new_h + snap_dy)
+                    elif "t" in active_edges:
+                        old_b = new_y + new_h
+                        new_h = max(min_size, old_b - (new_y + snap_dy))
+                        new_y = old_b - new_h
+                    new_w = max(min_size, new_h * aspect)
+                    if "l" in active_edges:
+                        new_x = snap.x + (snap.width - new_w)
+                    guides = [g for g in guides if g[0] == "h"]
+            elif has_x or has_y:
+                if has_x:
+                    if "r" in active_edges:
+                        new_w = max(min_size, new_w + snap_dx)
+                    elif "l" in active_edges:
+                        old_r = new_x + new_w
+                        new_w = max(min_size, old_r - (new_x + snap_dx))
+                        new_x = old_r - new_w
+                if has_y:
+                    if "b" in active_edges:
+                        new_h = max(min_size, new_h + snap_dy)
+                    elif "t" in active_edges:
+                        old_b = new_y + new_h
+                        new_h = max(min_size, old_b - (new_y + snap_dy))
+                        new_y = old_b - new_h
+            self.board_scene.set_alignment_guides(guides)
+        else:
+            self.board_scene.clear_alignment_guides()
+
         self.model.x = new_x
         self.model.y = new_y
         self.model.width = new_w

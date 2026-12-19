@@ -492,3 +492,191 @@ class ContextSelectionBar(QFrame):
         g.set_crop_mode(False)
         self.btn_crop.setChecked(False)
         self.board_scene.push_modify_command(before, [after_m], "Reset Crop")
+
+
+class FloatingFindBar(QFrame):
+    """Material Design 3 Floating Find Bar (Ctrl+F) with live count badge and Prev/Next auto-zoom."""
+
+    query_changed = Signal(str)
+    find_next_requested = Signal()
+    find_prev_requested = Signal()
+    closed = Signal()
+
+    def __init__(self, dark_mode: bool = False, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("TopPill")
+        self._dark_mode = dark_mode
+        self._has_query = False
+        self._total = 0
+        self._active_idx = -1
+
+        from PySide6.QtCore import QEvent, QTimer
+        from PySide6.QtWidgets import QLineEdit
+
+        self._qevent_keypress = QEvent.Type.KeyPress
+        self._debounce = QTimer(self)
+        self._debounce.setSingleShot(True)
+        self._debounce.setInterval(160)
+        self._debounce.timeout.connect(self._emit_query)
+
+        self.setFixedHeight(52)
+        self.setMinimumWidth(400)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 6, 10, 6)
+        lay.setSpacing(6)
+
+        self.icon_lbl = QLabel()
+        self.icon_lbl.setFixedSize(20, 20)
+        self.icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(self.icon_lbl)
+
+        self.input_edit = QLineEdit()
+        self.input_edit.setPlaceholderText("Find text in board...")
+        self.input_edit.setMinimumWidth(165)
+        self.input_edit.setFixedHeight(32)
+        self.input_edit.textChanged.connect(self._on_text_changed)
+        self.input_edit.installEventFilter(self)
+        lay.addWidget(self.input_edit, 1)
+
+        self.count_lbl = QLabel("")
+        self.count_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.count_lbl.setVisible(False)
+        lay.addWidget(self.count_lbl)
+
+        self.btn_clear = QToolButton()
+        self.btn_clear.setFixedSize(24, 24)
+        self.btn_clear.setIconSize(QSize(13, 13))
+        self.btn_clear.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_clear.setToolTip("Clear")
+        self.btn_clear.setVisible(False)
+        self.btn_clear.clicked.connect(self._clear_text)
+        lay.addWidget(self.btn_clear)
+
+        self._divider = QFrame()
+        self._divider.setFrameShape(QFrame.Shape.VLine)
+        self._divider.setFixedSize(1, 22)
+        lay.addWidget(self._divider)
+
+        self.btn_prev = QToolButton()
+        self.btn_prev.setFixedSize(32, 32)
+        self.btn_prev.setIconSize(QSize(18, 18))
+        self.btn_prev.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_prev.setToolTip("Previous Match (Shift+Enter)")
+        self.btn_prev.setEnabled(False)
+        self.btn_prev.clicked.connect(self.find_prev_requested.emit)
+        lay.addWidget(self.btn_prev)
+
+        self.btn_next = QToolButton()
+        self.btn_next.setFixedSize(32, 32)
+        self.btn_next.setIconSize(QSize(18, 18))
+        self.btn_next.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_next.setToolTip("Next Match (Enter)")
+        self.btn_next.setEnabled(False)
+        self.btn_next.clicked.connect(self.find_next_requested.emit)
+        lay.addWidget(self.btn_next)
+
+        self.btn_close = QToolButton()
+        self.btn_close.setFixedSize(32, 32)
+        self.btn_close.setIconSize(QSize(15, 15))
+        self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_close.setToolTip("Close (Esc)")
+        self.btn_close.clicked.connect(self.close_bar)
+        lay.addWidget(self.btn_close)
+
+        self.refresh_theme(dark_mode)
+        self.setVisible(False)
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self.input_edit and event.type() == self._qevent_keypress:
+            key = event.key()
+            if key == Qt.Key.Key_Escape:
+                self.close_bar()
+                return True
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                if self._debounce.isActive():
+                    self._debounce.stop()
+                    self._emit_query()
+                    return True
+                if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                    self.find_prev_requested.emit()
+                else:
+                    self.find_next_requested.emit()
+                return True
+        return super().eventFilter(obj, event)
+
+    def open_and_focus(self) -> None:
+        self.setVisible(True)
+        self.raise_()
+        self.input_edit.setFocus()
+        self.input_edit.selectAll()
+
+    def close_bar(self) -> None:
+        self._debounce.stop()
+        self.setVisible(False)
+        self.closed.emit()
+
+    def query(self) -> str:
+        return self.input_edit.text().strip()
+
+    def _clear_text(self) -> None:
+        self.input_edit.clear()
+        self.input_edit.setFocus()
+
+    def _on_text_changed(self, text: str) -> None:
+        self._has_query = bool(text.strip())
+        self.btn_clear.setVisible(bool(text))
+        if not self._has_query:
+            self._debounce.stop()
+            self.set_match_status(0, -1, has_query=False)
+            self.query_changed.emit("")
+        else:
+            self._debounce.start()
+
+    def _emit_query(self) -> None:
+        self.query_changed.emit(self.input_edit.text().strip())
+
+    def set_match_status(self, total: int, active_index: int, has_query: bool = True) -> None:
+        self._total = total
+        self._active_idx = active_index
+        self._has_query = has_query
+        has_hits = total > 0
+        self.btn_prev.setEnabled(has_hits)
+        self.btn_next.setEnabled(has_hits)
+        if not has_query:
+            self.count_lbl.setVisible(False)
+            return
+        self.count_lbl.setVisible(True)
+        if has_hits:
+            self.count_lbl.setText(f"{active_index + 1} / {total}")
+            bg = "#1F4D7A" if self._dark_mode else "#D3E3FD"
+            fg = "#C2E7FF" if self._dark_mode else "#0B57D0"
+        else:
+            self.count_lbl.setText("0 / 0")
+            bg = "#4F2323" if self._dark_mode else "#FADBD8"
+            fg = "#FCA5A5" if self._dark_mode else "#B91C1C"
+        self.count_lbl.setStyleSheet(
+            f"background-color: {bg}; color: {fg}; border-radius: 11px; "
+            f"padding: 2px 9px; font-size: 12px; font-weight: 600;"
+        )
+
+    def refresh_theme(self, dark_mode: bool) -> None:
+        self._dark_mode = dark_mode
+        fg = "#E8ECF2" if dark_mode else "#1F242D"
+        muted = "#A6B0BF" if dark_mode else "#555E6D"
+        div_col = "#495160" if dark_mode else "#C9D3E2"
+        self._divider.setStyleSheet(f"background-color: {div_col}; border: none;")
+        self.icon_lbl.setPixmap(make_tool_icon("search", dark_mode=dark_mode, size=18, color_override=muted).pixmap(18, 18))
+        self.input_edit.setStyleSheet(
+            f"QLineEdit {{ background: transparent; border: none; color: {fg}; font-size: 13px; padding: 0px 4px; }}"
+        )
+        self.btn_clear.setIcon(make_tool_icon("close", dark_mode=dark_mode, size=12, color_override=muted))
+        self.btn_clear.setStyleSheet("QToolButton { border-radius: 12px; }")
+        self.btn_prev.setIcon(make_tool_icon("chevron_left", dark_mode=dark_mode, size=18, color_override=fg))
+        self.btn_prev.setStyleSheet("QToolButton { border-radius: 16px; }")
+        self.btn_next.setIcon(make_tool_icon("chevron_right", dark_mode=dark_mode, size=18, color_override=fg))
+        self.btn_next.setStyleSheet("QToolButton { border-radius: 16px; }")
+        self.btn_close.setIcon(make_tool_icon("close", dark_mode=dark_mode, size=14, color_override=muted))
+        self.btn_close.setStyleSheet("QToolButton { border-radius: 16px; }")
+        if self._has_query:
+            self.set_match_status(self._total, self._active_idx, has_query=True)
