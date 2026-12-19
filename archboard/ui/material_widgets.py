@@ -534,8 +534,7 @@ class _MaterialTabChip(QFrame):
             _MaterialTabChip {{
                 background-color: {bg};
                 border: none;
-                border-top-left-radius: 12px;
-                border-top-right-radius: 12px;
+                border-radius: 10px;
             }}
             """
         )
@@ -577,12 +576,12 @@ class MaterialTabStrip(QFrame):
         self._dark_mode = dark_mode
         self._chips: list[_MaterialTabChip] = []
         self._current_idx: int = -1
-        self.setFixedHeight(45)
+        self.setFixedHeight(44)
 
         self._lay = QHBoxLayout(self)
-        self._lay.setContentsMargins(10, 7, 10, 0)
+        self._lay.setContentsMargins(8, 6, 8, 0)
         self._lay.setSpacing(4)
-        self._lay.setAlignment(Qt.AlignmentFlag.AlignBottom)
+        self._lay.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
         # Inline `+` New Board button sits right beside the last tab!
         self.btn_plus = QToolButton()
@@ -696,10 +695,10 @@ class MaterialTabStrip(QFrame):
         fg = "#E8ECF2" if dark_mode else "#1F242D"
         muted = "#A6B0BF" if dark_mode else "#555E6D"
         self.setStyleSheet(
-            f"MaterialTabStrip {{ background-color: {bg}; border-bottom: 1px solid {border}; }}"
+            f"MaterialTabStrip {{ background-color: {bg}; border: none; }}"
         )
         btn_qss = (
-            f"QToolButton {{ background: transparent; border: none; border-radius: 17px; margin-bottom: 3px; }}"
+            f"QToolButton {{ background: transparent; border: none; border-radius: 17px; }}"
             f"QToolButton:hover {{ background-color: {hover}; }}"
         )
         self.btn_plus.setStyleSheet(btn_qss)

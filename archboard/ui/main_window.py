@@ -6,6 +6,7 @@ import shutil
 import sys
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -41,21 +42,99 @@ from archboard.ui.home_tab import HomeTab
 from archboard.ui.material_widgets import MaterialTabStrip
 
 
-class MaterialTabContainer(QWidget):
-    """Combines `MaterialTabStrip` (with inline `+` button) + `QStackedWidget` with a clean TabWidget-like API."""
+class _WorkspaceCornerOverlay(QWidget):
+    """Click-through antialiased corner mask & continuous rounded border around the workspace frame."""
+
+    RADIUS = 14.0
 
     def __init__(self, dark_mode: bool = False, parent=None) -> None:
         super().__init__(parent)
+        self._dark_mode = dark_mode
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+    def refresh_theme(self, dark_mode: bool) -> None:
+        self._dark_mode = dark_mode
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+
+        w = float(self.width())
+        h = float(self.height())
+        if w <= 2.0 or h <= 2.0:
+            return
+
+        chrome_bg = QColor("#1F2329") if self._dark_mode else QColor("#DCE2EC")
+        border_col = QColor("#3E4654") if self._dark_mode else QColor("#BCC8DC")
+
+        outer = QPainterPath()
+        outer.addRect(QRectF(0.0, 0.0, w, h))
+        inner = QPainterPath()
+        inner.addRoundedRect(QRectF(0.75, 0.75, w - 1.5, h - 1.5), self.RADIUS, self.RADIUS)
+        corners = outer.subtracted(inner)
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.fillPath(corners, chrome_bg)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(border_col, 1.3))
+        p.drawPath(inner)
+        p.end()
+
+
+class _RoundedWorkspaceHost(QWidget):
+    """Hosts the workspace QStackedWidget with crisp antialiased 14px rounded corners at all 4 sides."""
+
+    def __init__(self, stack: QStackedWidget, dark_mode: bool = False, parent=None) -> None:
+        super().__init__(parent)
+        self.stack = stack
+        self.stack.setParent(self)
+        self.overlay = _WorkspaceCornerOverlay(dark_mode=dark_mode, parent=self)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.stack)
+        self.overlay.raise_()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.overlay.setGeometry(self.rect())
+        self.overlay.raise_()
+
+    def refresh_theme(self, dark_mode: bool) -> None:
+        self.overlay.refresh_theme(dark_mode)
+
+
+class MaterialTabContainer(QWidget):
+    """Combines `MaterialTabStrip` + 4px inset 14px-rounded workspace container."""
+
+    def __init__(self, dark_mode: bool = False, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("AppChromeContainer")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.tab_strip = MaterialTabStrip(dark_mode=dark_mode, parent=self)
         self.stack = QStackedWidget(self)
+        self.workspace_host = _RoundedWorkspaceHost(self.stack, dark_mode=dark_mode, parent=self)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addWidget(self.tab_strip)
-        lay.addWidget(self.stack, 1)
+
+        # 4px inset offset around all 4 edges of the workspace frame
+        inset_wrap = QWidget(self)
+        inset_lay = QVBoxLayout(inset_wrap)
+        inset_lay.setContentsMargins(4, 4, 4, 4)
+        inset_lay.setSpacing(0)
+        inset_lay.addWidget(self.workspace_host, 1)
+        lay.addWidget(inset_wrap, 1)
 
         self.tab_strip.current_changed.connect(self.stack.setCurrentIndex)
+        self.refresh_theme(dark_mode)
 
     def add_page(self, widget: QWidget, title: str, icon_name: str, closable: bool = True, tooltip: str = "") -> int:
         self.stack.addWidget(widget)
@@ -100,7 +179,10 @@ class MaterialTabContainer(QWidget):
         self.tab_strip.set_tab_icon_name(index, icon_name)
 
     def refresh_theme(self, dark_mode: bool) -> None:
+        chrome_bg = "#1F2329" if dark_mode else "#DCE2EC"
+        self.setStyleSheet(f"QWidget#AppChromeContainer {{ background-color: {chrome_bg}; }}")
         self.tab_strip.refresh_theme(dark_mode)
+        self.workspace_host.refresh_theme(dark_mode)
 
 
 class MainWindow(QMainWindow):
