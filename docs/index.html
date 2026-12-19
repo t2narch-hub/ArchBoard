@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ArchBoard — Architectural Whiteboard &amp; Google Drive Sync</title>
+  <title>ArchBoard — Infinite Visual Whiteboard (PDF &amp; Images) &amp; Google Drive Sync</title>
   <style>
     :root {
       --bg: #eef1f6;
@@ -24,7 +24,7 @@
       line-height: 1.65;
     }
     .container {
-      max-width: 920px;
+      max-width: 1040px;
       margin: 0 auto;
       padding: 40px 24px 64px;
     }
@@ -70,7 +70,7 @@
       margin-bottom: 24px;
     }
     .hero h2 { font-size: 30px; margin-bottom: 12px; line-height: 1.25; }
-    .hero p { color: var(--muted); font-size: 16px; max-width: 720px; margin-bottom: 24px; }
+    .hero p { color: var(--muted); font-size: 16px; max-width: 780px; margin-bottom: 24px; }
     .actions { display: flex; gap: 12px; flex-wrap: wrap; }
     .btn-primary, .btn-secondary {
       display: inline-flex;
@@ -89,6 +89,58 @@
       border: 1px solid var(--border);
     }
     .btn-secondary:hover { background: var(--tonal); color: var(--tonal-text); border-color: var(--primary); }
+    .section-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 28px;
+      margin-bottom: 24px;
+    }
+    .section-card h3 { font-size: 20px; margin-bottom: 8px; }
+    .section-card .sub { color: var(--muted); font-size: 14px; margin-bottom: 18px; }
+    .video-wrap {
+      border-radius: 16px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #121721;
+      box-shadow: 0 12px 30px rgba(15, 23, 42, 0.12);
+    }
+    .video-wrap video {
+      width: 100%;
+      display: block;
+      aspect-ratio: 16 / 9;
+    }
+    .gallery {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+    }
+    .gallery a {
+      display: block;
+      text-decoration: none;
+      color: var(--text);
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      transition: transform 0.15s ease, border-color 0.15s ease;
+    }
+    .gallery a:hover {
+      transform: translateY(-2px);
+      border-color: var(--primary);
+    }
+    .gallery img {
+      width: 100%;
+      display: block;
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
+    }
+    .gallery .cap {
+      padding: 10px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+    }
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
@@ -124,10 +176,12 @@
         <img src="./app_icon.png" alt="ArchBoard Logo" />
         <div>
           <h1>ArchBoard</h1>
-          <span>Architectural Whiteboard &amp; Pin-Up Studio</span>
+          <span>Infinite Visual Whiteboard (PDF &amp; Images) &amp; Google Drive Sync</span>
         </div>
       </a>
       <nav>
+        <a href="#showreel">Showreel</a>
+        <a href="#gallery">Guide &amp; Graphics</a>
         <a href="./privacy.html">Privacy Policy</a>
         <a href="./terms.html">Terms of Service</a>
         <a href="https://github.com/t2narch-hub/ArchBoard">GitHub</a>
@@ -135,31 +189,71 @@
     </header>
 
     <section class="hero">
-      <h2>Infinite Architectural Whiteboard with Direct 2-Way Google Drive Sync</h2>
+      <h2>Infinite Visual Whiteboard for Everyone — Pin PDFs, Images &amp; Sync with Google Drive</h2>
       <p>
-        ArchBoard is a standalone Windows desktop whiteboard built for architects and designers.
-        Sketch smoothly with pressure-sensitive ink, pin up multi-page PDFs and reference images,
-        align diagrams with smart guides, export crisp vector PDFs, and synchronize boards directly
-        with your own Google Drive — completely serverless and private.
+        ArchBoard is a portable Windows desktop whiteboard built for everyone — designers, students,
+        engineers, and project teams. Drag &amp; drop high-resolution images and multi-page PDFs onto an
+        infinite 60 FPS canvas, annotate with Revision Clouds &amp; Callouts, snap effortlessly with
+        Move &amp; Scale Alignment, search across PDFs &amp; notes with <code>Ctrl+F</code> auto-zoom,
+        and sync directly with your own Google Drive — completely serverless and private.
       </p>
       <div class="actions">
         <a class="btn-primary" href="https://github.com/t2narch-hub/ArchBoard/releases/tag/latest">Download ArchBoard for Windows (.exe)</a>
+        <a class="btn-secondary" href="#showreel">Watch Full HD Showreel</a>
         <a class="btn-secondary" href="./privacy.html">Read Privacy Policy</a>
+      </div>
+    </section>
+
+    <section id="showreel" class="section-card">
+      <h3>Product Showreel (Full HD 1080p)</h3>
+      <p class="sub">Live interactive walkthrough: Drag &amp; drop PDF + images, Cloud &amp; Callout markup, Move/Scale Alignment, multi-match Ctrl+F auto-zoom, Light/Dark themes &amp; 2-PC Drive sync.</p>
+      <div class="video-wrap">
+        <video controls playsinline preload="metadata" poster="./media/graphic_01_hero.png">
+          <source src="./media/ArchBoard_Showreel_1080p.mp4" type="video/mp4" />
+          Your browser does not support HTML5 video. <a href="./media/ArchBoard_Showreel_1080p.mp4">Download MP4</a>.
+        </video>
+      </div>
+    </section>
+
+    <section id="gallery" class="section-card">
+      <h3>Overview &amp; Quick Start Graphics (Full HD)</h3>
+      <p class="sub">Click any graphic to view or download at full 1920&times;1080 resolution.</p>
+      <div class="gallery">
+        <a href="./media/graphic_01_hero.png" target="_blank" rel="noopener">
+          <img src="./media/graphic_01_hero.png" alt="ArchBoard Product Overview" loading="lazy" />
+          <div class="cap">01 / Product Overview</div>
+        </a>
+        <a href="./media/graphic_02_features_bento.png" target="_blank" rel="noopener">
+          <img src="./media/graphic_02_features_bento.png" alt="4 Core Features" loading="lazy" />
+          <div class="cap">02 / Core Features (Ctrl+F, Align, Cloud/Callout, Sync)</div>
+        </a>
+        <a href="./media/graphic_03_how_to_use.png" target="_blank" rel="noopener">
+          <img src="./media/graphic_03_how_to_use.png" alt="4-Step Quick Start Guide" loading="lazy" />
+          <div class="cap">03 / 4-Step Quick Start Guide</div>
+        </a>
+        <a href="./media/graphic_04_shortcuts.png" target="_blank" rel="noopener">
+          <img src="./media/graphic_04_shortcuts.png" alt="Keyboard Shortcuts Cheat Sheet" loading="lazy" />
+          <div class="cap">04 / Keyboard Shortcuts &amp; Quick Actions</div>
+        </a>
+        <a href="./media/graphic_05_themes_and_sync.png" target="_blank" rel="noopener">
+          <img src="./media/graphic_05_themes_and_sync.png" alt="Dual Theme and Multi-PC Google Drive Sync" loading="lazy" />
+          <div class="cap">05 / Light &amp; Dark Themes + Multi-PC Drive Sync</div>
+        </a>
       </div>
     </section>
 
     <section class="grid">
       <div class="card">
         <h3>Infinite Canvas &amp; Pin-Up</h3>
-        <p>Smooth pan &amp; zoom, pen/highlighter/pencil pressure ink, rotatable ruler, revision clouds, callouts, sticky notes, smart connectors, and multi-page PDF pin-up.</p>
+        <p>Smooth 60 FPS pan &amp; zoom, pressure-sensitive ink, rotatable ruler, revision clouds, callouts, sticky notes, smart Move &amp; Scale alignment, and multi-page PDF + image pin-up.</p>
       </div>
       <div class="card">
         <h3>Serverless Google Drive Sync</h3>
-        <p>Boards sync directly between your computer and your own Google Drive folder using the minimal <code>drive.file</code> scope. No intermediate servers ever see your files.</p>
+        <p>Boards sync directly between your computer and your own <code>My Drive/ArchBoard</code> folder using the minimal <code>drive.file</code> scope. No intermediate servers ever see your files.</p>
       </div>
       <div class="card">
-        <h3>Vector PDF &amp; Hi-Res Export</h3>
-        <p>Export full boards, presentation frames, current viewport, or selections to crisp vector PDFs, high-DPI PNG images (1x–4x), or portable <code>.wboard</code> packages.</p>
+        <h3>Ctrl+F Search &amp; Vector Export</h3>
+        <p>Case-insensitive <code>Ctrl+F</code> highlights every match across PDFs &amp; notes with automatic zoom stepping. Export to crisp Vector PDFs, 4K PNGs, or portable <code>.wboard</code> packages.</p>
       </div>
     </section>
 

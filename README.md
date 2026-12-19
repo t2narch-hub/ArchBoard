@@ -2,13 +2,18 @@
   <img src="assets/app_icon.png" alt="ArchBoard Logo" width="88" height="88" />
   <h1>ArchBoard</h1>
   <p>
-    <strong>Windows Portable Architectural Whiteboard &amp; Pin-Up App (<code>.exe</code>) with Serverless 2-Way Google Drive Sync</strong>
+    <strong>Windows Portable Infinite Whiteboard (<code>.exe</code>) for Everyone — Pin PDFs, High-Res Images &amp; 2-Way Google Drive Sync</strong>
   </p>
   <p>
     <a href="#tiếng-việt">🇻🇳 Tiếng Việt</a> &nbsp;|&nbsp;
     <a href="#english">🇬🇧 English</a> &nbsp;|&nbsp;
+    <a href="https://t2narch-hub.github.io/ArchBoard/#showreel">🎬 Watch Full HD Showreel</a> &nbsp;|&nbsp;
     <a href="https://github.com/t2narch-hub/ArchBoard/releases/tag/latest">⬇️ Download Latest Windows EXE</a>
   </p>
+  <br />
+  <a href="https://t2narch-hub.github.io/ArchBoard/#showreel">
+    <img src="docs/media/graphic_01_hero.png" alt="ArchBoard Product Overview" width="100%" />
+  </a>
 </div>
 
 ---
@@ -16,50 +21,52 @@
 <a id="tiếng-việt"></a>
 ## 🇻🇳 Tiếng Việt
 
-**ArchBoard** là ứng dụng desktop Windows portable (`.exe`) lấy cảm hứng từ **Microsoft Whiteboard**, tối ưu riêng cho **phác thảo ý tưởng & pin-up bản vẽ kiến trúc / thiết kế**: làm việc mượt với ảnh tham khảo và bản vẽ PDF nhiều trang, hỗ trợ bút vẽ lực nhấn Wacom/Surface, khung trình bày **Frames**, xuất **Vector PDF** giữ nguyên nét bản vẽ gốc, và **đồng bộ 2 chiều với Google Drive** hoàn toàn không cần server trung gian.
+**ArchBoard** là ứng dụng bảng trắng vô hạn desktop Windows portable (`.exe`) dành cho **tất cả mọi người** — từ brainstorming, học tập, tổng hợp moodboard hình ảnh, đến review tài liệu và bản vẽ PDF nhiều trang: làm việc mượt 60 FPS với **hình ảnh độ phân giải cao & bản vẽ PDF**, hỗ trợ **Cloud & Callout**, **gióng thông minh khi Move & Scale**, **tìm chữ `Ctrl+F` highlight toàn bộ + tự động zoom**, xuất **Vector PDF**, và **đồng bộ 2 chiều trực tiếp với Google Drive** hoàn toàn không cần server trung gian.
 
 ### 1. Chạy nhanh (Windows Portable EXE)
-- Tải file **`ArchBoard.exe`** mới nhất tại trang [**Releases (latest)**](https://github.com/t2narch-hub/ArchBoard/releases/tag/latest) và chạy trực tiếp.
-- Chạy ngay ở chế độ **Local** không cần đăng nhập; khi cần đồng bộ đám mây, bấm **Kết nối Google Drive** trên tab Trang chủ.
+- Tải file **`ArchBoard.exe`** mới nhất tại trang [**Releases (latest)**](https://github.com/t2narch-hub/ArchBoard/releases/tag/latest) và chạy trực tiếp (không cần cài đặt).
+- Dùng ngay ở chế độ **Local**, hoặc bấm **Connect Google Drive** 1 chạm để tự động tạo thư mục `My Drive/ArchBoard` và đồng bộ mượt giữa nhiều PC.
 
-### 2. Tính năng nổi bật
+### 2. Tổng quan tính năng & Hướng dẫn nhanh (Full HD Graphics)
 
-1. **Vẽ tay mượt kiểu Microsoft Whiteboard**:
-   - **Bút bi (`P`)**, **Bút dạ quang Highlighter (`M`)**, **Bút chì cảm ứng lực (`B`)** hỗ trợ `QTabletEvent` (Wacom, Surface Pen, đầu tẩy bút stylus).
-   - **Tẩy cả nét (`E`)** và **Tẩy từng phần (`Shift+E`)** cắt nét thông minh.
-   - Giữ **`Shift`** khi vẽ để bắt góc thẳng `0° / 15° / 45° / 90°`, tích hợp **Thước thẳng xoay góc (`R`)** có lực hút nét bút vào cạnh thước.
-2. **Dán ảnh & Chèn PDF bản vẽ (Pin-Up Engine)**:
-   - Dán ảnh chụp màn hình trực tiếp bằng **`Ctrl+V`**, kéo-thả nhiều ảnh/PDF trực tiếp lên bảng.
-   - **PDF Thumbnail Page Picker**: xem khổ giấy (`A1/A3/mm`), chọn nhiều trang bằng `Ctrl`/`Shift`, trải lên bảng theo hàng/lưới và tự động **Khóa nền (Lock)** để vẽ markup đè lên ngay.
-   - **Progressive LOD Zoom**: phóng to 400%–800% vẫn tự động render lại sắc nét mà không ngốn RAM.
-   - Hỗ trợ **Crop không phá hủy**, **Xoay 90°**, **Opacity**, **Bring to Front / Send to Back**.
-3. **Ghi chú, Sơ đồ & Ký hiệu Kiến trúc**:
-   - **Sticky Notes (`N`)**, **Text Box (`T`)**, **Hình khối (`U`/`O`/`L`)**, **Mũi tên Connector tự bám đối tượng (`A`)**, **Đám mây sửa đổi Revision Cloud (`C`)**, **Callout chỉ dẫn (`K`)**.
-4. **Khung trình bày (Frames) & Đa Tab**:
-   - Giao diện tối giản với **Floating Toolbar** + **Contextual Bar** khi chọn đối tượng + **Thanh Tab kiểu Chrome** (Tab Home + nhiều Board mở song song, copy-paste qua lại giữa các Board).
-   - **Minimap & Frame Navigator**: nhảy nhanh đến từng khu vực/Frame (`16:9`, `A3`...).
-5. **Đồng bộ Google Drive 2 chiều không cần server**:
-   - Lưu mỗi Board thành **thư mục gói `.archboard/`**: `board.json` siêu nhẹ (<1 giây đồng bộ) + thư mục `assets/` chống trùng lặp theo mã **SHA-256** (ảnh & PDF nặng chỉ upload 1 lần duy nhất).
-   - Duyệt trực tiếp **Thư mục ArchBoard mặc định**, **Drive của tôi**, **Được chia sẻ với tôi (Shared with Me)** và **Ghim thư mục dự án**.
-   - **Offline-first + Auto-sync nền** (tự lưu local ngay, tự đẩy Drive sau 5 giây rảnh hoặc `Ctrl+S`), cảnh báo **Soft-lock**, và **Gộp thông minh 3 chiều theo đối tượng (3-Way Object Merge)** khi xảy ra xung đột.
+| Tính năng cốt lõi | Hướng dẫn sử dụng 4 bước |
+|---|---|
+| ![Core Features](docs/media/graphic_02_features_bento.png) | ![Quick Start Guide](docs/media/graphic_03_how_to_use.png) |
+
+| Phím tắt & Thao tác nhanh | Light/Dark Mode & Đồng bộ nhiều PC |
+|---|---|
+| ![Shortcuts Cheat Sheet](docs/media/graphic_04_shortcuts.png) | ![Dual Theme & Multi-PC Sync](docs/media/graphic_05_themes_and_sync.png) |
+
+> 🎬 **Xem Video Showreel Full HD 1080p (42s)** ngay trên trình duyệt tại [**Trang chủ ArchBoard**](https://t2narch-hub.github.io/ArchBoard/#showreel).
+
+### 3. Tính năng nổi bật
+
+1. **Kéo thả Hình ảnh & PDF nhiều trang (Pin-Up Engine)**:
+   - Dán ảnh chụp màn hình (`Ctrl+V`) hoặc kéo-thả nhiều ảnh độ phân giải cao (PNG/JPG) và tài liệu/bản vẽ PDF nhiều trang vào cùng một không gian làm việc vô hạn.
+   - **PDF Thumbnail Page Picker** & **Progressive LOD Zoom** giữ nét chữ và đường vẽ vector sắc nét ở mọi mức phóng to.
+   - Hỗ trợ **Crop không phá hủy**, **Xoay 90°**, **Opacity**, **Khóa nền (Lock)**, **Bring to Front / Send to Back**.
+2. **Ghi chú, Khoanh Cloud, Callout & Vẽ tay 60 FPS**:
+   - **Revision Cloud (`C`)** khoanh vùng đám mây + **Callout (`K`)** kéo mũi tên chú thích + **Sticky Notes (`N`)** + **Text Box (`T`)** + **Hình khối & Mũi tên Connector (`A`)**.
+   - **Bút bi (`P`)**, **Highlighter (`M`)**, **Bút chì cảm ứng lực (`B`)** hỗ trợ Wacom/Surface Pen, **Tẩy cả nét (`E`)**, **Tẩy từng phần (`Shift+E`)**, và **Thước xoay (`R`)**.
+3. **Gióng thông minh (Move & Scale Align) & `Ctrl+F` Quick Find**:
+   - **Move Align & Scale Align**: tự động hít khung bao ngoài & trục tâm khi di chuyển hoặc kéo giãn đối tượng (giữ `Alt` để kéo tự do, giữ `Ctrl + Drag` để nhân bản nhanh).
+   - **`Ctrl+F` Quick Find**: tìm không phân biệt hoa/thường trên cả bản vẽ PDF vector lẫn Sticky Note/Callout/Frame — **highlight đồng loạt toàn bộ kết quả** và **tự động zoom lần lượt** bằng `Enter` / `F3`.
+4. **Giao diện Material Design 3 — Sáng / Tối 1 chạm & Đa Tab**:
+   - Thanh Tab kiểu Chrome gọn gàng (double-click lên tên Tab để đổi tên bảng), nút chuyển nhanh **Light Mode (Soft Gray)** ↔ **Dark Mode (DarkGrey Blueprint)** ngay cạnh Settings.
+5. **Đồng bộ Google Drive 2 chiều không máy chủ**:
+   - Lưu mỗi bảng thành gói `.archboard/` (`board.json` siêu nhẹ + `assets/` chống trùng file **SHA-256**), đồng bộ nền tự động vào `My Drive/ArchBoard` với quyền tối thiểu `drive.file`, hỗ trợ **3-Way Object Merge** khi chỉnh sửa trên nhiều PC.
 6. **Xuất file linh hoạt (`Ctrl+E`)**:
-   - **Vector PDF**: giữ nguyên chất lượng vector của bản vẽ PDF gốc (`show_pdf_page`) kết hợp nét bút/ký hiệu vector ở trên; hỗ trợ xuất **mỗi Frame = 1 trang PDF**.
-   - **PNG độ phân giải cao (`1x–4x`)** và **Gói 1 file `.wboard` (ZIP)** để gửi offline.
-   - 4 phạm vi xuất: **Toàn bộ bảng (All)**, **Vị trí khung nhìn hiện tại (Current Viewport)**, **Theo Frame**, và **Vùng chọn (Selection)**.
-
-### 3. Cấu hình kết nối Google Drive OAuth2 (1 lần duy nhất)
-1. Mở [Google Cloud Console](https://console.cloud.google.com/) → Tạo project mới → Bật **Google Drive API**.
-2. Vào **APIs & Services → Credentials → Create Credentials → OAuth client ID → Desktop app**.
-3. Tải file `client_secret.json` về.
-4. Trong ArchBoard: mở **⚙ Cài đặt → Google Drive OAuth2 → Nhập file `client_secret.json`...** rồi bấm **Kết nối Google Drive**.
-   - *Mẹo cho team*: đặt file `client_secret.json` cạnh `ArchBoard.exe` (hoặc ở thư mục gốc khi chạy `build_exe.bat`) để mọi thành viên bấm **Đăng nhập Google** 1 chạm.
+   - Xuất **Vector PDF** (giữ nguyên chất lượng bản vẽ PDF gốc), **PNG 1x–4x**, hoặc gói 1 file **`.wboard` (ZIP)**.
 
 ---
 
 <a id="english"></a>
 ## 🇬🇧 English
 
-**ArchBoard** is a portable Windows desktop app (`.exe`) inspired by **Microsoft Whiteboard** and tailored for **architectural sketching, PDF drawing markup, and moodboard pin-ups**, with **serverless 2-way Google Drive sync**.
+**ArchBoard** is a portable Windows desktop infinite whiteboard (`.exe`) built for **everyone** — brainstorming, study notes, image moodboards, and PDF drawing reviews — with **serverless 2-way Google Drive sync**.
+
+- 🌐 **Homepage & Full HD Showreel**: [https://t2narch-hub.github.io/ArchBoard/](https://t2narch-hub.github.io/ArchBoard/)
+- ⬇️ **Latest Windows Portable EXE**: [GitHub Releases (`latest`)](https://github.com/t2narch-hub/ArchBoard/releases/tag/latest)
 
 ### Running from Source
 ```bash
@@ -75,4 +82,4 @@ pytest -v
 ```
 
 ### Building Portable Windows `.exe`
-Run `build_exe.bat` on Windows (if `client_secret.json` is present in the project root, it is optionally bundled for 1-click internal team sign-in).
+Run `build_exe.bat` on Windows (or push to `main` to trigger the GitHub Actions Windows build workflow).
