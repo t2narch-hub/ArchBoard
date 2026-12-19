@@ -96,8 +96,39 @@
       padding: 28px;
       margin-bottom: 24px;
     }
-    .section-card h3 { font-size: 20px; margin-bottom: 8px; }
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+    .section-card h3 { font-size: 20px; }
     .section-card .sub { color: var(--muted); font-size: 14px; margin-bottom: 18px; }
+    .lang-toggle {
+      display: inline-flex;
+      background: #e2e8f2;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 3px;
+      gap: 3px;
+    }
+    .lang-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 600;
+      padding: 6px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .lang-btn.active {
+      background: var(--primary);
+      color: #fff;
+    }
     .video-wrap {
       border-radius: 16px;
       overflow: hidden;
@@ -205,38 +236,50 @@
     </section>
 
     <section id="showreel" class="section-card">
-      <h3>Product Showreel (Full HD 1080p)</h3>
+      <div class="section-head">
+        <h3>Product Showreel (Full HD 1080p)</h3>
+        <div class="lang-toggle" role="group" aria-label="Media language">
+          <button class="lang-btn active" data-lang="en" onclick="setMediaLang('en')">🇬🇧 English</button>
+          <button class="lang-btn" data-lang="vi" onclick="setMediaLang('vi')">🇻🇳 Tiếng Việt</button>
+        </div>
+      </div>
       <p class="sub">Live interactive walkthrough: Drag &amp; drop PDF + images, Cloud &amp; Callout markup, Move/Scale Alignment, multi-match Ctrl+F auto-zoom, Light/Dark themes &amp; 2-PC Drive sync.</p>
       <div class="video-wrap">
-        <video controls playsinline preload="metadata" poster="./media/graphic_01_hero.png">
-          <source src="./media/ArchBoard_Showreel_1080p.mp4" type="video/mp4" />
-          Your browser does not support HTML5 video. <a href="./media/ArchBoard_Showreel_1080p.mp4">Download MP4</a>.
+        <video id="reelVideo" controls playsinline preload="metadata" poster="./media/graphic_01_hero_en.png">
+          <source id="reelSource" src="./media/ArchBoard_Showreel_1080p_EN.mp4" type="video/mp4" />
+          Your browser does not support HTML5 video.
         </video>
       </div>
     </section>
 
     <section id="gallery" class="section-card">
-      <h3>Overview &amp; Quick Start Graphics (Full HD)</h3>
+      <div class="section-head">
+        <h3>Overview &amp; Quick Start Graphics (Full HD)</h3>
+        <div class="lang-toggle" role="group" aria-label="Gallery language">
+          <button class="lang-btn active" data-lang="en" onclick="setMediaLang('en')">🇬🇧 English</button>
+          <button class="lang-btn" data-lang="vi" onclick="setMediaLang('vi')">🇻🇳 Tiếng Việt</button>
+        </div>
+      </div>
       <p class="sub">Click any graphic to view or download at full 1920&times;1080 resolution.</p>
       <div class="gallery">
-        <a href="./media/graphic_01_hero.png" target="_blank" rel="noopener">
-          <img src="./media/graphic_01_hero.png" alt="ArchBoard Product Overview" loading="lazy" />
+        <a data-base="graphic_01_hero" href="./media/graphic_01_hero_en.png" target="_blank" rel="noopener">
+          <img src="./media/graphic_01_hero_en.png" alt="ArchBoard Product Overview" loading="lazy" />
           <div class="cap">01 / Product Overview</div>
         </a>
-        <a href="./media/graphic_02_features_bento.png" target="_blank" rel="noopener">
-          <img src="./media/graphic_02_features_bento.png" alt="4 Core Features" loading="lazy" />
+        <a data-base="graphic_02_features_bento" href="./media/graphic_02_features_bento_en.png" target="_blank" rel="noopener">
+          <img src="./media/graphic_02_features_bento_en.png" alt="4 Core Features" loading="lazy" />
           <div class="cap">02 / Core Features (Ctrl+F, Align, Cloud/Callout, Sync)</div>
         </a>
-        <a href="./media/graphic_03_how_to_use.png" target="_blank" rel="noopener">
-          <img src="./media/graphic_03_how_to_use.png" alt="4-Step Quick Start Guide" loading="lazy" />
+        <a data-base="graphic_03_how_to_use" href="./media/graphic_03_how_to_use_en.png" target="_blank" rel="noopener">
+          <img src="./media/graphic_03_how_to_use_en.png" alt="4-Step Quick Start Guide" loading="lazy" />
           <div class="cap">03 / 4-Step Quick Start Guide</div>
         </a>
-        <a href="./media/graphic_04_shortcuts.png" target="_blank" rel="noopener">
-          <img src="./media/graphic_04_shortcuts.png" alt="Keyboard Shortcuts Cheat Sheet" loading="lazy" />
+        <a data-base="graphic_04_shortcuts" href="./media/graphic_04_shortcuts_en.png" target="_blank" rel="noopener">
+          <img src="./media/graphic_04_shortcuts_en.png" alt="Keyboard Shortcuts Cheat Sheet" loading="lazy" />
           <div class="cap">04 / Keyboard Shortcuts &amp; Quick Actions</div>
         </a>
-        <a href="./media/graphic_05_themes_and_sync.png" target="_blank" rel="noopener">
-          <img src="./media/graphic_05_themes_and_sync.png" alt="Dual Theme and Multi-PC Google Drive Sync" loading="lazy" />
+        <a data-base="graphic_05_themes_and_sync" href="./media/graphic_05_themes_and_sync_en.png" target="_blank" rel="noopener">
+          <img src="./media/graphic_05_themes_and_sync_en.png" alt="Dual Theme and Multi-PC Google Drive Sync" loading="lazy" />
           <div class="cap">05 / Light &amp; Dark Themes + Multi-PC Drive Sync</div>
         </a>
       </div>
@@ -266,5 +309,34 @@
       </div>
     </footer>
   </div>
+
+  <script>
+    function setMediaLang(lang) {
+      const suffix = lang === 'en' ? '_en' : '';
+      const vidFile = lang === 'en' ? './media/ArchBoard_Showreel_1080p_EN.mp4' : './media/ArchBoard_Showreel_1080p.mp4';
+      const posterFile = './media/graphic_01_hero' + suffix + '.png';
+
+      document.querySelectorAll('.lang-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.lang === lang);
+      });
+
+      const video = document.getElementById('reelVideo');
+      const source = document.getElementById('reelSource');
+      if (video && source) {
+        const wasPlaying = !video.paused;
+        video.poster = posterFile;
+        source.src = vidFile;
+        video.load();
+        if (wasPlaying) video.play().catch(() => {});
+      }
+
+      document.querySelectorAll('.gallery a[data-base]').forEach(a => {
+        const path = './media/' + a.dataset.base + suffix + '.png';
+        a.href = path;
+        const img = a.querySelector('img');
+        if (img) img.src = path;
+      });
+    }
+  </script>
 </body>
 </html>

@@ -63,10 +63,20 @@
 <a id="english"></a>
 ## 🇬🇧 English
 
-**ArchBoard** is a portable Windows desktop infinite whiteboard (`.exe`) built for **everyone** — brainstorming, study notes, image moodboards, and PDF drawing reviews — with **serverless 2-way Google Drive sync**.
+**ArchBoard** is a portable Windows desktop infinite whiteboard (`.exe`) built for **everyone** — brainstorming, study notes, high-res image moodboards, and multi-page PDF reviews — with **serverless 2-way Google Drive sync**.
 
-- 🌐 **Homepage & Full HD Showreel**: [https://t2narch-hub.github.io/ArchBoard/](https://t2narch-hub.github.io/ArchBoard/)
+- 🌐 **Homepage & Full HD Showreel (EN & VI)**: [https://t2narch-hub.github.io/ArchBoard/](https://t2narch-hub.github.io/ArchBoard/)
 - ⬇️ **Latest Windows Portable EXE**: [GitHub Releases (`latest`)](https://github.com/t2narch-hub/ArchBoard/releases/tag/latest)
+
+![ArchBoard Overview (English)](docs/media/graphic_01_hero_en.png)
+
+| Core Features | 4-Step Quick Start |
+|---|---|
+| ![Core Features EN](docs/media/graphic_02_features_bento_en.png) | ![Quick Start EN](docs/media/graphic_03_how_to_use_en.png) |
+
+| Keyboard Shortcuts | Dual Theme & Multi-PC Sync |
+|---|---|
+| ![Shortcuts EN](docs/media/graphic_04_shortcuts_en.png) | ![Themes & Sync EN](docs/media/graphic_05_themes_and_sync_en.png) |
 
 ### Running from Source
 ```bash
