@@ -16,3 +16,4 @@ token.json
 *.archboard/
 .DS_Store
 Thumbs.db
+.agents/
