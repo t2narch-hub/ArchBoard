@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ArchBoard — Architectural Whiteboard &amp; Google Drive Sync</title>
+  <style>
+    :root {
+      --bg: #eef1f6;
+      --surface: #f6f8fb;
+      --border: #c9d3e2;
+      --text: #1f242d;
+      --muted: #555e6d;
+      --primary: #1a73e8;
+      --primary-hover: #1557b0;
+      --tonal: #d0e1fc;
+      --tonal-text: #08306b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI", Roboto, -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    .container {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 40px 24px 64px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 16px;
+      margin-bottom: 32px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      text-decoration: none;
+      color: var(--text);
+    }
+    .brand img {
+      width: 52px;
+      height: 52px;
+      border-radius: 14px;
+    }
+    .brand h1 { font-size: 24px; font-weight: 700; }
+    .brand span { display: block; font-size: 13px; color: var(--muted); }
+    nav { display: flex; gap: 10px; flex-wrap: wrap; }
+    nav a {
+      text-decoration: none;
+      color: var(--text);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 8px 16px;
+      border-radius: 20px;
+      font-size: 14px;
+      font-weight: 500;
+    }
+    nav a:hover { border-color: var(--primary); color: var(--primary); }
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 36px;
+      margin-bottom: 24px;
+    }
+    .hero h2 { font-size: 30px; margin-bottom: 12px; line-height: 1.25; }
+    .hero p { color: var(--muted); font-size: 16px; max-width: 720px; margin-bottom: 24px; }
+    .actions { display: flex; gap: 12px; flex-wrap: wrap; }
+    .btn-primary, .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      text-decoration: none;
+      padding: 11px 22px;
+      border-radius: 22px;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-secondary {
+      background: #e8edf5;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .btn-secondary:hover { background: var(--tonal); color: var(--tonal-text); border-color: var(--primary); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 16px;
+      margin-bottom: 28px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 22px;
+    }
+    .card h3 { font-size: 16px; margin-bottom: 8px; color: var(--text); }
+    .card p { font-size: 14px; color: var(--muted); }
+    footer {
+      border-top: 1px solid var(--border);
+      padding-top: 20px;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    footer a { color: var(--primary); text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <a class="brand" href="./">
+        <img src="./app_icon.png" alt="ArchBoard Logo" />
+        <div>
+          <h1>ArchBoard</h1>
+          <span>Architectural Whiteboard &amp; Pin-Up Studio</span>
+        </div>
+      </a>
+      <nav>
+        <a href="./privacy.html">Privacy Policy</a>
+        <a href="./terms.html">Terms of Service</a>
+        <a href="https://github.com/t2narch-hub/ArchBoard">GitHub</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <h2>Infinite Architectural Whiteboard with Direct 2-Way Google Drive Sync</h2>
+      <p>
+        ArchBoard is a standalone Windows desktop whiteboard built for architects and designers.
+        Sketch smoothly with pressure-sensitive ink, pin up multi-page PDFs and reference images,
+        align diagrams with smart guides, export crisp vector PDFs, and synchronize boards directly
+        with your own Google Drive — completely serverless and private.
+      </p>
+      <div class="actions">
+        <a class="btn-primary" href="https://github.com/t2narch-hub/ArchBoard/releases/tag/latest">Download ArchBoard for Windows (.exe)</a>
+        <a class="btn-secondary" href="./privacy.html">Read Privacy Policy</a>
+      </div>
+    </section>
+
+    <section class="grid">
+      <div class="card">
+        <h3>Infinite Canvas &amp; Pin-Up</h3>
+        <p>Smooth pan &amp; zoom, pen/highlighter/pencil pressure ink, rotatable ruler, revision clouds, callouts, sticky notes, smart connectors, and multi-page PDF pin-up.</p>
+      </div>
+      <div class="card">
+        <h3>Serverless Google Drive Sync</h3>
+        <p>Boards sync directly between your computer and your own Google Drive folder using the minimal <code>drive.file</code> scope. No intermediate servers ever see your files.</p>
+      </div>
+      <div class="card">
+        <h3>Vector PDF &amp; Hi-Res Export</h3>
+        <p>Export full boards, presentation frames, current viewport, or selections to crisp vector PDFs, high-DPI PNG images (1x–4x), or portable <code>.wboard</code> packages.</p>
+      </div>
+    </section>
+
+    <footer>
+      <div>&copy; 2026 ArchBoard (t2narch-hub). Support: <a href="mailto:t2n.arch@gmail.com">t2n.arch@gmail.com</a></div>
+      <div>
+        <a href="./privacy.html">Privacy Policy</a> &middot;
+        <a href="./terms.html">Terms of Service</a> &middot;
+        <a href="https://github.com/t2narch-hub/ArchBoard">Source Code</a>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>
