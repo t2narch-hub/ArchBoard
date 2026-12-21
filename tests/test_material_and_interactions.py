@@ -201,3 +201,283 @@ def test_ctrl_f_find_highlight_and_auto_zoom(qapp, tmp_path: Path, monkeypatch):
     assert len(tab.scene._find_matches) == 0
     win.close()
 
+
+def test_shape_inline_text_autofit_smart_adaptive_and_search(qapp, tmp_path: Path):
+    from archboard.canvas.items import compute_smart_adaptive_font_size
+    from archboard.canvas.view import InfiniteCanvasView
+
+    board_dir, doc = create_board_package(tmp_path, "Shape Text Test")
+    scene = BoardScene(doc, board_dir)
+    view = InfiniteCanvasView(scene)
+    view.resize(900, 600)
+
+    shape = BoardItem(
+        id="s1",
+        kind="shape",
+        x=100.0,
+        y=100.0,
+        width=160.0,
+        height=72.0,
+        data={"shape_type": "rect", "stroke_color": "#1E293B", "fill_color": "#FFFFFF", "font_size": 14},
+    )
+    scene.push_add_command([shape], "Add Shape")
+    g = scene.graphics_items["s1"]
+
+    # Double-click inline edit -> live autofit expands height first, then width for long text
+    view.start_inline_shape_edit(g)
+    assert view._inline_editor is not None
+    long_text = "Concept Architecture Phase 01\nDetailed Structural Review & MEP Coordination\nClient Sign-off"
+    view._inline_editor.setPlainText(long_text)
+    assert g.model.height > 72.0
+    assert g.model.width >= 160.0
+    view.commit_inline_shape_edit()
+    assert view._inline_editor is None
+    assert g.model.data["text"] == long_text
+
+    # Ctrl+F finds text inside shape (case-insensitive)
+    hits = scene.search_text("mep coordination")
+    assert len(hits) == 1 and hits[0].item_id == "s1"
+
+    # Smart-adaptive font scaling when user resizes shape smaller or larger
+    from archboard.canvas.items import shape_text_inner_rect
+    ref_w, ref_h = g.model.data["text_ref_w"], g.model.data["text_ref_h"]
+    small_inner = shape_text_inner_rect(QRectF(0, 0, ref_w * 0.55, ref_h * 0.55), "rect")
+    large_inner = shape_text_inner_rect(QRectF(0, 0, ref_w * 1.8, ref_h * 1.8), "rect")
+    fs_small = compute_smart_adaptive_font_size(long_text, 14, small_inner, scale_hint=0.55)
+    fs_large = compute_smart_adaptive_font_size(long_text, 14, large_inner, scale_hint=1.8)
+    assert fs_small < 14
+    assert fs_large > 14
+
+    # Single Undo restores original empty shape & size
+    scene.undo_stack.undo()
+    assert g.model.data.get("text", "") == ""
+    assert abs(g.model.height - 72.0) < 1e-3
+
+
+def test_mindmap_quick_connect_four_ports_and_dynamic_anchors(qapp, tmp_path: Path):
+    from archboard.canvas.items import CARDINAL_PORTS, cardinal_port_point_for_model
+    from archboard.canvas.view import InfiniteCanvasView
+
+    board_dir, doc = create_board_package(tmp_path, "Quick Connect Test")
+    scene = BoardScene(doc, board_dir)
+    view = InfiniteCanvasView(scene)
+
+    a = BoardItem(id="n1", kind="shape", x=0.0, y=0.0, width=160.0, height=80.0, data={"shape_type": "rect"})
+    b = BoardItem(id="n2", kind="shape", x=300.0, y=100.0, width=160.0, height=80.0, data={"shape_type": "rect"})
+    scene.push_add_command([a, b], "Add Nodes")
+    ga, gb = scene.graphics_items["n1"], scene.graphics_items["n2"]
+
+    # 4 cardinal connect dots outside the bounding box
+    dots = ga.connect_dot_rects()
+    assert set(dots.keys()) == set(CARDINAL_PORTS)
+    assert dots["right"].center().x() > ga.content_rect().right()
+    assert dots["left"].center().x() < ga.content_rect().left()
+    assert dots["top"].center().y() < ga.content_rect().top()
+    assert dots["bottom"].center().y() > ga.content_rect().bottom()
+
+    # Drag Quick Connect from n1:right to n2:left
+    target_left = cardinal_port_point_for_model(gb.model, "left")
+    view.begin_quick_connect(ga, "right")
+    view._update_quick_connect(target_left)
+    view._finish_quick_connect()
+
+    connectors = [it for it in doc.active_items() if it.kind == "connector"]
+    assert len(connectors) == 1
+    c = connectors[0]
+    assert c.data["start_item_id"] == "n1" and c.data["start_port"] == "right"
+    assert c.data["end_item_id"] == "n2" and c.data["end_port"] == "left"
+    assert c.data["curved"] is True
+
+    # Moving n2 updates the connector's end_pt to follow n2's left cardinal port
+    gb.model.x += 50.0
+    gb.model.y += 40.0
+    gb.sync_from_model()
+    scene.update_connectors_for("n2")
+    expected = cardinal_port_point_for_model(gb.model, "left")
+    assert abs(c.data["end_pt"][0] - expected.x()) < 1e-3
+    assert abs(c.data["end_pt"][1] - expected.y()) < 1e-3
+
+
+def test_quick_align_even_spacing_and_undo(qapp, tmp_path: Path):
+    board_dir, doc = create_board_package(tmp_path, "Quick Align Test")
+    scene = BoardScene(doc, board_dir)
+
+    items = [
+        BoardItem(id="a", kind="shape", x=50.0, y=10.0, width=140.0, height=60.0, data={"shape_type": "rect"}),
+        BoardItem(id="b", kind="shape", x=120.0, y=45.0, width=180.0, height=60.0, data={"shape_type": "rect"}),
+        BoardItem(id="c", kind="shape", x=85.0, y=70.0, width=120.0, height=60.0, data={"shape_type": "rect"}),
+    ]
+    scene.push_add_command(items, "Add Boxes")
+    for iid in ("a", "b", "c"):
+        scene.graphics_items[iid].setSelected(True)
+
+    orig_positions = {iid: (scene.graphics_items[iid].model.x, scene.graphics_items[iid].model.y) for iid in ("a", "b", "c")}
+
+    # Align Left + Even Spacing (items overlapped vertically, so gap expands to >= 24px)
+    assert scene.quick_align_selected("left", min_gap=24.0) is True
+    xs = [scene.graphics_items[iid].model.x for iid in ("a", "b", "c")]
+    assert all(abs(x - 50.0) < 1e-3 for x in xs)
+    ys = sorted(scene.graphics_items[iid].model.y for iid in ("a", "b", "c"))
+    gap1 = ys[1] - (ys[0] + 60.0)
+    gap2 = ys[2] - (ys[1] + 60.0)
+    assert abs(gap1 - gap2) < 1e-3
+    assert gap1 >= 24.0 - 1e-3
+
+    # Single Ctrl+Z restores all 3 items to exact original positions
+    scene.undo_stack.undo()
+    for iid, (ox, oy) in orig_positions.items():
+        assert abs(scene.graphics_items[iid].model.x - ox) < 1e-3
+        assert abs(scene.graphics_items[iid].model.y - oy) < 1e-3
+
+    # Align Horizontal Centerline + Even Horizontal Spacing
+    assert scene.quick_align_selected("center_y", min_gap=24.0) is True
+    cys = [scene.graphics_items[iid].model.y + 30.0 for iid in ("a", "b", "c")]
+    assert abs(cys[0] - cys[1]) < 1e-3 and abs(cys[1] - cys[2]) < 1e-3
+
+
+def test_quick_arrange_mindmap_lr_and_tb_and_undo(qapp, tmp_path: Path):
+    board_dir, doc = create_board_package(tmp_path, "Mindmap Arrange Test")
+    scene = BoardScene(doc, board_dir)
+
+    root = BoardItem(id="r", kind="shape", x=100.0, y=260.0, width=160.0, height=64.0, data={"shape_type": "rect", "text": "Root"})
+    c1 = BoardItem(id="c1", kind="shape", x=420.0, y=50.0, width=150.0, height=56.0, data={"shape_type": "rect", "text": "Branch 1"})
+    c2 = BoardItem(id="c2", kind="shape", x=340.0, y=380.0, width=170.0, height=56.0, data={"shape_type": "rect", "text": "Branch 2"})
+    g1 = BoardItem(id="g1", kind="shape", x=760.0, y=20.0, width=140.0, height=48.0, data={"shape_type": "rect", "text": "Leaf 1"})
+    g2 = BoardItem(id="g2", kind="shape", x=650.0, y=140.0, width=140.0, height=48.0, data={"shape_type": "rect", "text": "Leaf 2"})
+    edges = [
+        BoardItem(id="e1", kind="connector", data={"start_item_id": "r", "end_item_id": "c1", "curved": True}),
+        BoardItem(id="e2", kind="connector", data={"start_item_id": "r", "end_item_id": "c2", "curved": True}),
+        BoardItem(id="e3", kind="connector", data={"start_item_id": "c1", "end_item_id": "g1", "curved": True}),
+        BoardItem(id="e4", kind="connector", data={"start_item_id": "c1", "end_item_id": "g2", "curved": True}),
+    ]
+    scene.push_add_command([root, c1, c2, g1, g2, *edges], "Build Mindmap")
+    for iid in ("r", "c1", "c2", "g1", "g2"):
+        scene.graphics_items[iid].setSelected(True)
+
+    assert scene.selected_has_mindmap_connections() is True
+    assert scene.quick_arrange_mindmap("lr") is True
+
+    mr = scene.graphics_items["r"].model
+    mc1 = scene.graphics_items["c1"].model
+    mc2 = scene.graphics_items["c2"].model
+    mg1 = scene.graphics_items["g1"].model
+    mg2 = scene.graphics_items["g2"].model
+
+    # Level columns are left-aligned & strictly increasing left -> right
+    assert abs(mc1.x - mc2.x) < 1e-3
+    assert abs(mg1.x - mg2.x) < 1e-3
+    assert mr.x < mc1.x < mg1.x
+    # Connectors updated to right -> left cardinal ports
+    e1_m = scene.graphics_items["e1"].model
+    assert e1_m.data["start_port"] == "right" and e1_m.data["end_port"] == "left"
+
+    # Undo restores messy positions cleanly in 1 step
+    scene.undo_stack.undo()
+    assert abs(scene.graphics_items["c1"].model.x - 420.0) < 1e-3
+    assert abs(scene.graphics_items["c2"].model.x - 340.0) < 1e-3
+
+    # Top -> Bottom layout aligns rows by top edge & connects bottom -> top
+    assert scene.quick_arrange_mindmap("tb") is True
+    assert abs(scene.graphics_items["c1"].model.y - scene.graphics_items["c2"].model.y) < 1e-3
+    assert scene.graphics_items["r"].model.y < scene.graphics_items["c1"].model.y < scene.graphics_items["g1"].model.y
+    assert scene.graphics_items["e1"].model.data["start_port"] == "bottom"
+    assert scene.graphics_items["e1"].model.data["end_port"] == "top"
+
+
+def test_material_color_dialog_light_dark_and_transparent(qapp):
+    from archboard.ui.color_dialog import MaterialColorDialog
+
+    dlg_light = MaterialColorDialog("#1A73E8", dark_mode=False, allow_transparent=True)
+    assert dlg_light.sv_field.height() == dlg_light.hue_bar.height() == 206
+    assert dlg_light.selected_value().lower() == "#1a73e8"
+
+    # Editing HEX updates RGB cleanly
+    dlg_light._on_hex_edited("#DC2626")
+    assert dlg_light.selected_value().lower() == "#dc2626"
+    assert dlg_light._rgb_edits[0].text() == "220"
+
+    # Clicking No Fill returns "transparent"
+    dlg_light._select_transparent()
+    assert dlg_light.selected_value() == "transparent"
+
+    dlg_dark = MaterialColorDialog("#16A34A", dark_mode=True, allow_transparent=False)
+    assert dlg_dark.sv_field.height() == dlg_dark.hue_bar.height() == 206
+    assert dlg_dark.selected_value().lower() == "#16a34a"
+
+
+def test_hyperlink_detection_context_bar_and_vector_pdf_export(qapp, tmp_path: Path):
+    import pymupdf as fitz
+    from archboard.canvas.items import extract_urls, normalize_url
+    from archboard.export.exporter import export_to_vector_pdf, resolve_export_regions
+    from archboard.ui.toolbars import ContextSelectionBar
+
+    assert normalize_url("www.google.com/maps") == "https://www.google.com/maps"
+    assert extract_urls("Visit https://archboard.app and www.example.com/spec.") == [
+        "https://archboard.app",
+        "https://www.example.com/spec",
+    ]
+
+    board_dir, doc = create_board_package(tmp_path, "Links & Export Test")
+    scene = BoardScene(doc, board_dir)
+    bar = ContextSelectionBar(scene, dark_mode=False)
+
+    s1 = BoardItem(
+        id="s1",
+        kind="shape",
+        x=40.0,
+        y=40.0,
+        width=220.0,
+        height=90.0,
+        data={"shape_type": "rect", "fill_color": "#DBEAFE", "stroke_color": "#2563EB", "text": "Docs: https://github.com/t2narch-hub/ArchBoard"},
+    )
+    s2 = BoardItem(
+        id="s2",
+        kind="shape",
+        x=380.0,
+        y=120.0,
+        width=180.0,
+        height=80.0,
+        data={"shape_type": "ellipse", "fill_color": "#FEF3C7", "stroke_color": "#D97706", "text": "Phase 02"},
+    )
+    conn = BoardItem(
+        id="c1",
+        kind="connector",
+        data={
+            "start_item_id": "s1",
+            "start_port": "right",
+            "end_item_id": "s2",
+            "end_port": "left",
+            "curved": True,
+            "stroke_color": "#2563EB",
+        },
+    )
+    scene.push_add_command([s1, s2, conn], "Add Linked Shapes")
+
+    g1, g2 = scene.graphics_items["s1"], scene.graphics_items["s2"]
+    assert g1.item_urls() == ["https://github.com/t2narch-hub/ArchBoard"]
+
+    # Single shape with URL -> shows Open Link & font stepper, hides Quick Align & Mindmap
+    g1.setSelected(True)
+    bar.update_for_selection(scene.selected_board_items())
+    assert bar.btn_open_link.isHidden() is False
+    assert bar.font_stepper.isHidden() is False
+    assert bar.btn_quick_align.isHidden() is True
+    assert bar.btn_arrange_mindmap.isHidden() is True
+
+    # Selecting both connected shapes -> shows Quick Align AND Arrange Mindmap
+    g2.setSelected(True)
+    bar.update_for_selection(scene.selected_board_items())
+    assert bar.btn_quick_align.isHidden() is False
+    assert bar.btn_arrange_mindmap.isHidden() is False
+
+    # Vector PDF export includes shape text & curved Bezier connector cleanly
+    pdf_out = tmp_path / "mindmap_export.pdf"
+    regions = resolve_export_regions(scene, "all")
+    export_to_vector_pdf(doc, scene.asset_store, pdf_out, regions)
+    assert pdf_out.is_file() and pdf_out.stat().st_size > 500
+    with fitz.open(str(pdf_out)) as exported:
+        txt = exported[0].get_text()
+        assert "Phase 02" in txt
+        assert "github.com" in txt
+
+

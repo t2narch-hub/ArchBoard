@@ -248,6 +248,65 @@ def make_tool_icon(name: str, dark_mode: bool = False, size: int = 24, color_ove
         p.drawPolyline(QPolygonF([QPointF(15.0, 6.0), QPointF(9.0, 12.0), QPointF(15.0, 18.0)]))
     elif name == "chevron_right":
         p.drawPolyline(QPolygonF([QPointF(9.0, 6.0), QPointF(15.0, 12.0), QPointF(9.0, 18.0)]))
+    elif name == "align_quick" or name == "align_left":
+        p.drawLine(QPointF(4.5, 4.0), QPointF(4.5, 20.0))
+        p.drawRoundedRect(QRectF(7.5, 6.0, 12.0, 4.5), 1.5, 1.5)
+        p.drawRoundedRect(QRectF(7.5, 13.5, 8.0, 4.5), 1.5, 1.5)
+    elif name == "align_center_x":
+        p.drawLine(QPointF(12.0, 3.5), QPointF(12.0, 20.5))
+        p.drawRoundedRect(QRectF(5.5, 6.0, 13.0, 4.5), 1.5, 1.5)
+        p.drawRoundedRect(QRectF(7.5, 13.5, 9.0, 4.5), 1.5, 1.5)
+    elif name == "align_right":
+        p.drawLine(QPointF(19.5, 4.0), QPointF(19.5, 20.0))
+        p.drawRoundedRect(QRectF(4.5, 6.0, 12.0, 4.5), 1.5, 1.5)
+        p.drawRoundedRect(QRectF(8.5, 13.5, 8.0, 4.5), 1.5, 1.5)
+    elif name == "align_top":
+        p.drawLine(QPointF(4.0, 4.5), QPointF(20.0, 4.5))
+        p.drawRoundedRect(QRectF(6.0, 7.5, 4.5, 12.0), 1.5, 1.5)
+        p.drawRoundedRect(QRectF(13.5, 7.5, 4.5, 8.0), 1.5, 1.5)
+    elif name == "align_center_y":
+        p.drawLine(QPointF(3.5, 12.0), QPointF(20.5, 12.0))
+        p.drawRoundedRect(QRectF(6.0, 5.5, 4.5, 13.0), 1.5, 1.5)
+        p.drawRoundedRect(QRectF(13.5, 7.5, 4.5, 9.0), 1.5, 1.5)
+    elif name == "align_bottom":
+        p.drawLine(QPointF(4.0, 19.5), QPointF(20.0, 19.5))
+        p.drawRoundedRect(QRectF(6.0, 4.5, 4.5, 12.0), 1.5, 1.5)
+        p.drawRoundedRect(QRectF(13.5, 8.5, 4.5, 8.0), 1.5, 1.5)
+    elif name in ("mindmap", "mindmap_lr"):
+        p.drawRoundedRect(QRectF(3.0, 9.5, 5.5, 5.0), 1.5, 1.5)
+        p.drawRoundedRect(QRectF(15.0, 4.0, 6.0, 4.0), 1.4, 1.4)
+        p.drawRoundedRect(QRectF(15.0, 10.0, 6.0, 4.0), 1.4, 1.4)
+        p.drawRoundedRect(QRectF(15.0, 16.0, 6.0, 4.0), 1.4, 1.4)
+        p.drawLine(QPointF(8.5, 12.0), QPointF(15.0, 12.0))
+        path = QPainterPath(QPointF(8.5, 12.0))
+        path.cubicTo(11.8, 12.0, 11.8, 6.0, 15.0, 6.0)
+        path.moveTo(8.5, 12.0)
+        path.cubicTo(11.8, 12.0, 11.8, 18.0, 15.0, 18.0)
+        p.drawPath(path)
+    elif name == "mindmap_tb":
+        p.drawRoundedRect(QRectF(9.0, 3.0, 6.0, 4.8), 1.5, 1.5)
+        p.drawRoundedRect(QRectF(3.5, 15.5, 4.8, 5.0), 1.4, 1.4)
+        p.drawRoundedRect(QRectF(9.6, 15.5, 4.8, 5.0), 1.4, 1.4)
+        p.drawRoundedRect(QRectF(15.7, 15.5, 4.8, 5.0), 1.4, 1.4)
+        p.drawLine(QPointF(12.0, 7.8), QPointF(12.0, 15.5))
+        path = QPainterPath(QPointF(12.0, 7.8))
+        path.cubicTo(12.0, 11.8, 5.9, 11.8, 5.9, 15.5)
+        path.moveTo(12.0, 7.8)
+        path.cubicTo(12.0, 11.8, 18.1, 11.8, 18.1, 15.5)
+        p.drawPath(path)
+    elif name == "external_link":
+        p.drawPolyline(QPolygonF([QPointF(14.5, 4.5), QPointF(19.5, 4.5), QPointF(19.5, 9.5)]))
+        p.drawLine(QPointF(10.5, 13.5), QPointF(19.2, 4.8))
+        path = QPainterPath()
+        path.moveTo(11.0, 5.5)
+        path.lineTo(6.0, 5.5)
+        path.quadTo(4.5, 5.5, 4.5, 7.0)
+        path.lineTo(4.5, 18.0)
+        path.quadTo(4.5, 19.5, 6.0, 19.5)
+        path.lineTo(17.0, 19.5)
+        path.quadTo(18.5, 19.5, 18.5, 18.0)
+        path.lineTo(18.5, 13.0)
+        p.drawPath(path)
     else:
         p.drawEllipse(QPointF(12, 12), 6, 6)
 

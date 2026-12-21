@@ -8,12 +8,13 @@ import math
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
     QDragEnterEvent,
     QDropEvent,
+    QFont,
     QKeyEvent,
     QMouseEvent,
     QPainter,
@@ -23,9 +24,18 @@ from PySide6.QtGui import (
     QTransform,
     QWheelEvent,
 )
-from PySide6.QtWidgets import QApplication, QFrame, QGraphicsView
+from PySide6.QtWidgets import QApplication, QFrame, QGraphicsView, QTextEdit
 
-from archboard.canvas.items import BaseBoardGraphicsItem, StrokeGraphicsItem
+from archboard.canvas.items import (
+    CARDINAL_PORTS,
+    BaseBoardGraphicsItem,
+    ConnectorGraphicsItem,
+    ShapeGraphicsItem,
+    StrokeGraphicsItem,
+    cardinal_port_point_for_model,
+    compute_shape_autofit_size,
+    shape_text_inner_rect,
+)
 from archboard.canvas.scene import BoardScene
 from archboard.core.models import (
     BoardItem,
@@ -118,6 +128,22 @@ class InfiniteCanvasView(QGraphicsView):
 
         self._erased_in_drag: list[str] = []
 
+        # Inline Geometry Text editor state
+        self._inline_editor: QTextEdit | None = None
+        self._inline_shape: ShapeGraphicsItem | None = None
+        self._inline_before: BoardItem | None = None
+        self._inline_origin_w: float = 0.0
+        self._inline_origin_h: float = 0.0
+
+        # Mindmap Quick-Connect drag state (4 cardinal ports)
+        self._qc_active: bool = False
+        self._qc_source: BaseBoardGraphicsItem | None = None
+        self._qc_start_port: str = ""
+        self._qc_model: BoardItem | None = None
+        self._qc_gitem: ConnectorGraphicsItem | None = None
+        self._qc_target_item: BaseBoardGraphicsItem | None = None
+        self._qc_target_port: str = ""
+
         # Restore saved viewport center/zoom
         vp = scene.document.viewport
         zoom = float(vp.get("zoom", 1.0))
@@ -153,6 +179,7 @@ class InfiniteCanvasView(QGraphicsView):
         factor = target_zoom / cur
         self.scale(factor, factor)
         self._save_viewport_to_doc()
+        self._reposition_inline_editor()
         self.zoom_changed.emit(self.current_zoom())
 
     def zoom_by(self, factor: float) -> None:
@@ -419,6 +446,9 @@ class InfiniteCanvasView(QGraphicsView):
             event.accept()
             return
 
+        if self._inline_editor is not None:
+            self.commit_inline_shape_edit()
+
         # Middle button or Space+Left or Pan tool -> smooth pan
         if (
             event.button() == Qt.MouseButton.MiddleButton
@@ -475,6 +505,12 @@ class InfiniteCanvasView(QGraphicsView):
             event.accept()
             return
 
+        if self._qc_active:
+            scene_pt = self.mapToScene(event.position().toPoint())
+            self._update_quick_connect(scene_pt)
+            event.accept()
+            return
+
         if self._panning:
             pos = event.position().toPoint()
             delta = pos - self._pan_last_pos
@@ -513,6 +549,11 @@ class InfiniteCanvasView(QGraphicsView):
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if self._tablet_active:
+            event.accept()
+            return
+
+        if self._qc_active:
+            self._finish_quick_connect()
             event.accept()
             return
 
@@ -979,3 +1020,304 @@ class InfiniteCanvasView(QGraphicsView):
                 data={"text": mime.text().strip(), "color": color, "font_size": 16, "bold": False, "italic": False},
             )
             self.board_scene.push_add_command([item], "Paste Text")
+
+    # ------------------------------------------------------------------
+    # Inline Geometry Text Editor (Double-click Shape -> Live Autofit)
+    # ------------------------------------------------------------------
+
+    def start_inline_shape_edit(self, shape_item: ShapeGraphicsItem) -> None:
+        """Open a floating QTextEdit overlay directly over a ShapeGraphicsItem for live editing."""
+        if shape_item.model.locked or not shape_item.supports_text():
+            return
+        if self._inline_editor is not None:
+            self.commit_inline_shape_edit()
+
+        self._inline_shape = shape_item
+        self._inline_before = copy.deepcopy(shape_item.model)
+        self._inline_origin_w = float(shape_item.model.width)
+        self._inline_origin_h = float(shape_item.model.height)
+        shape_item._inline_editing = True
+        shape_item.update()
+
+        editor = QTextEdit(self.viewport())
+        editor.setFrameShape(QFrame.Shape.NoFrame)
+        editor.setAcceptRichText(False)
+        editor.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        editor.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        editor.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        text_col, _ = shape_item._effective_text_colors()
+        editor.setStyleSheet(
+            f"QTextEdit {{"
+            f"  background: transparent;"
+            f"  border: none;"
+            f"  color: {text_col.name()};"
+            f"  selection-background-color: #1A73E8;"
+            f"  selection-color: #FFFFFF;"
+            f"  padding: 2px;"
+            f"}}"
+        )
+        editor.setPlainText(str(shape_item.model.data.get("text", "")))
+        editor.selectAll()
+        editor.textChanged.connect(self._on_inline_text_changed)
+        editor.installEventFilter(self)
+
+        self._inline_editor = editor
+        self._reposition_inline_editor()
+        editor.show()
+        editor.setFocus(Qt.FocusReason.MouseFocusReason)
+
+    def _reposition_inline_editor(self) -> None:
+        editor = self._inline_editor
+        shape = self._inline_shape
+        if editor is None or shape is None:
+            return
+        inner_local = shape_text_inner_rect(
+            shape.content_rect(),
+            str(shape.model.data.get("shape_type", "rect")),
+        )
+        scene_poly = shape.mapToScene(inner_local)
+        vp_rect = self.mapFromScene(scene_poly).boundingRect()
+        w = max(48, vp_rect.width())
+        h = max(28, vp_rect.height())
+        editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
+
+        base_fs = int(shape.model.data.get("font_size", 14))
+        zoom = max(0.25, self.current_zoom())
+        px_size = max(9, int(round(base_fs * zoom * 1.12)))
+        f = QFont("Segoe UI")
+        f.setPixelSize(px_size)
+        f.setWeight(QFont.Weight.Medium)
+        editor.setFont(f)
+
+    def _on_inline_text_changed(self) -> None:
+        editor = self._inline_editor
+        shape = self._inline_shape
+        if editor is None or shape is None:
+            return
+        text = editor.toPlainText()
+        shape.model.data["text"] = text
+        base_fs = int(shape.model.data.get("font_size", 14))
+        stype = str(shape.model.data.get("shape_type", "rect"))
+
+        new_w, new_h = compute_shape_autofit_size(
+            text,
+            base_fs,
+            self._inline_origin_w,
+            self._inline_origin_h,
+            stype,
+        )
+        cx = shape.model.x + shape.model.width * 0.5
+        cy = shape.model.y + shape.model.height * 0.5
+        shape.model.width = new_w
+        shape.model.height = new_h
+        shape.model.x = cx - new_w * 0.5
+        shape.model.y = cy - new_h * 0.5
+        shape.model.data["text_ref_w"] = new_w
+        shape.model.data["text_ref_h"] = new_h
+        shape.sync_from_model()
+        self.board_scene.update_connectors_for(shape.item_id)
+        self._reposition_inline_editor()
+
+    def eventFilter(self, obj, event) -> bool:
+        editor = getattr(self, "_inline_editor", None)
+        if editor is not None and obj is editor:
+            if event.type() == QEvent.Type.KeyPress:
+                if event.key() == Qt.Key.Key_Escape:
+                    self.commit_inline_shape_edit(cancel=False)
+                    return True
+                if (
+                    event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                    and (event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+                ):
+                    self.commit_inline_shape_edit(cancel=False)
+                    return True
+            elif event.type() == QEvent.Type.FocusOut:
+                self.commit_inline_shape_edit(cancel=False)
+                return False
+        return super().eventFilter(obj, event)
+
+    def commit_inline_shape_edit(self, cancel: bool = False) -> None:
+        editor = self._inline_editor
+        shape = self._inline_shape
+        before = self._inline_before
+        if editor is None or shape is None:
+            return
+        self._inline_editor = None
+        self._inline_shape = None
+        self._inline_before = None
+
+        try:
+            editor.removeEventFilter(self)
+            editor.textChanged.disconnect(self._on_inline_text_changed)
+        except Exception:
+            pass
+        final_text = editor.toPlainText()
+        editor.hide()
+        editor.deleteLater()
+
+        shape._inline_editing = False
+        if cancel and before is not None:
+            shape.model = copy.deepcopy(before)
+            shape.sync_from_model()
+            self.board_scene.update_connectors_for(shape.item_id)
+            return
+
+        shape.model.data["text"] = final_text
+        if final_text.strip():
+            shape.model.data["text_ref_w"] = float(shape.model.width)
+            shape.model.data["text_ref_h"] = float(shape.model.height)
+        shape.sync_from_model()
+        self.board_scene.update_connectors_for(shape.item_id)
+        if before is not None and before.to_dict() != shape.model.to_dict():
+            self.board_scene.push_modify_command([before], [copy.deepcopy(shape.model)], "Edit Shape Text")
+
+    # ------------------------------------------------------------------
+    # Mindmap Quick-Connect Drag (4 Cardinal Ports: Top/Left/Bottom/Right)
+    # ------------------------------------------------------------------
+
+    def begin_quick_connect(self, source_item: BaseBoardGraphicsItem, start_port: str) -> None:
+        """Start dragging a live cubic Bezier mindmap connector from a cardinal port."""
+        if self._inline_editor is not None:
+            self.commit_inline_shape_edit()
+        if start_port not in CARDINAL_PORTS:
+            return
+
+        start_pt = cardinal_port_point_for_model(source_item.model, start_port)
+        model = BoardItem(
+            kind="connector",
+            x=start_pt.x(),
+            y=start_pt.y(),
+            width=10.0,
+            height=10.0,
+            z_index=self.board_scene.document.next_z_index(),
+            data={
+                "start_item_id": source_item.item_id,
+                "start_port": start_port,
+                "end_item_id": "",
+                "end_port": "",
+                "start_pt": [start_pt.x(), start_pt.y()],
+                "end_pt": [start_pt.x() + 2.0, start_pt.y() + 2.0],
+                "stroke_color": "#2563EB",
+                "stroke_width": 2.5,
+                "arrow_end": True,
+                "curved": True,
+            },
+        )
+        gitem = ConnectorGraphicsItem(model, self.board_scene)
+        self.board_scene.addItem(gitem)
+
+        self._qc_active = True
+        self._qc_source = source_item
+        self._qc_start_port = start_port
+        self._qc_model = model
+        self._qc_gitem = gitem
+        self._qc_target_item = None
+        self._qc_target_port = ""
+        source_item.set_highlight_connect_port(start_port)
+        self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+
+    def _find_nearest_connect_port(
+        self,
+        scene_pt: QPointF,
+        exclude_id: str,
+    ) -> tuple[BaseBoardGraphicsItem | None, str, QPointF | None]:
+        """Find nearest target item's cardinal port within snap radius (or inside target bounds)."""
+        snap_r = max(32.0, 28.0 / max(0.25, self.current_zoom()))
+        best_item: BaseBoardGraphicsItem | None = None
+        best_port: str = ""
+        best_pt: QPointF | None = None
+        best_dist = snap_r + 1.0
+
+        # 1. Check direct proximity to any cardinal port across all eligible items
+        for iid, gitem in self.board_scene.graphics_items.items():
+            if iid == exclude_id or gitem.model.deleted or not gitem.supports_quick_connect():
+                continue
+            b = gitem.model.bounding_rect()
+            if (
+                scene_pt.x() < b[0] - snap_r - 24.0
+                or scene_pt.x() > b[2] + snap_r + 24.0
+                or scene_pt.y() < b[1] - snap_r - 24.0
+                or scene_pt.y() > b[3] + snap_r + 24.0
+            ):
+                continue
+            inside = b[0] <= scene_pt.x() <= b[2] and b[1] <= scene_pt.y() <= b[3]
+            for port in CARDINAL_PORTS:
+                pt = cardinal_port_point_for_model(gitem.model, port)
+                d = math.hypot(scene_pt.x() - pt.x(), scene_pt.y() - pt.y())
+                if d <= snap_r and d < best_dist:
+                    best_dist = d
+                    best_item = gitem
+                    best_port = port
+                    best_pt = pt
+            # If cursor is directly inside the target item and didn't already hit a closer port, pick nearest port on it
+            if inside and best_item is None:
+                inner_best_d = 1e9
+                for port in CARDINAL_PORTS:
+                    pt = cardinal_port_point_for_model(gitem.model, port)
+                    d = math.hypot(scene_pt.x() - pt.x(), scene_pt.y() - pt.y())
+                    if d < inner_best_d:
+                        inner_best_d = d
+                        best_item = gitem
+                        best_port = port
+                        best_pt = pt
+                        best_dist = 0.0
+
+        return best_item, best_port, best_pt
+
+    def _update_quick_connect(self, scene_pt: QPointF) -> None:
+        if not self._qc_active or self._qc_model is None or self._qc_gitem is None or self._qc_source is None:
+            return
+        tgt_item, tgt_port, tgt_pt = self._find_nearest_connect_port(scene_pt, self._qc_source.item_id)
+
+        if self._qc_target_item is not None and self._qc_target_item is not tgt_item:
+            self._qc_target_item.set_highlight_connect_port(None)
+        self._qc_target_item = tgt_item
+        self._qc_target_port = tgt_port
+
+        if tgt_item is not None and tgt_pt is not None:
+            tgt_item.set_highlight_connect_port(tgt_port)
+            self._qc_model.data["end_item_id"] = tgt_item.item_id
+            self._qc_model.data["end_port"] = tgt_port
+            self._qc_model.data["end_pt"] = [tgt_pt.x(), tgt_pt.y()]
+        else:
+            self._qc_model.data["end_item_id"] = ""
+            self._qc_model.data["end_port"] = ""
+            self._qc_model.data["end_pt"] = [scene_pt.x(), scene_pt.y()]
+        self._qc_gitem.sync_from_model()
+
+    def _finish_quick_connect(self) -> None:
+        source = self._qc_source
+        target = self._qc_target_item
+        model = self._qc_model
+        gitem = self._qc_gitem
+
+        self._qc_active = False
+        self._qc_source = None
+        self._qc_start_port = ""
+        self._qc_model = None
+        self._qc_gitem = None
+        self._qc_target_item = None
+        self._qc_target_port = ""
+
+        if source is not None:
+            source.set_highlight_connect_port(None)
+        if target is not None:
+            target.set_highlight_connect_port(None)
+        self.set_tool(self.current_tool)
+
+        if gitem is not None:
+            self.board_scene.removeItem(gitem)
+        if model is None:
+            return
+
+        sp = model.data.get("start_pt", [0.0, 0.0])
+        ep = model.data.get("end_pt", [0.0, 0.0])
+        dist = math.hypot(ep[0] - sp[0], ep[1] - sp[1])
+        if model.data.get("end_item_id") or dist >= 16.0:
+            self.board_scene.push_add_command([model], "Quick Connect")
+            created_g = self.board_scene.graphics_items.get(model.id)
+            if created_g:
+                self.board_scene.clearSelection()
+                created_g.setSelected(True)
+

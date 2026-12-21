@@ -3,20 +3,26 @@
 from __future__ import annotations
 
 import copy
+import html
 import math
+import re
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
+from PySide6.QtCore import QLineF, QPointF, QRectF, Qt, QUrl
 from PySide6.QtGui import (
     QBrush,
     QColor,
+    QDesktopServices,
     QFont,
+    QFontMetricsF,
     QPainter,
     QPainterPath,
     QPainterPathStroker,
     QPen,
     QPixmap,
     QPolygonF,
+    QTextDocument,
+    QTextOption,
 )
 from PySide6.QtWidgets import (
     QGraphicsItem,
@@ -34,7 +40,272 @@ if TYPE_CHECKING:
 
 
 HANDLE_SIZE = 9.0
-ROTATE_OFFSET = 26.0
+ROTATE_OFFSET = 38.0
+CONNECT_DOT_OFFSET = 18.0
+CONNECT_DOT_RADIUS = 5.5
+
+CARDINAL_PORTS = ("top", "left", "bottom", "right")
+PORT_NORMALS = {
+    "top": QPointF(0.0, -1.0),
+    "left": QPointF(-1.0, 0.0),
+    "bottom": QPointF(0.0, 1.0),
+    "right": QPointF(1.0, 0.0),
+}
+
+_URL_RE = re.compile(r"(https?://[^\s<>\"']+|www\.[^\s<>\"']+)", re.IGNORECASE)
+_TRAILING_PUNCT = ".,;:!?)]}>"
+
+
+def normalize_url(raw: str) -> str:
+    url = raw.strip().rstrip(_TRAILING_PUNCT)
+    if url.lower().startswith("www."):
+        return "https://" + url
+    return url
+
+
+def extract_urls(text: str) -> list[str]:
+    """Return deduplicated list of normalized URLs found inside `text`."""
+    if not text:
+        return []
+    found: list[str] = []
+    seen: set[str] = set()
+    for m in _URL_RE.finditer(text):
+        u = normalize_url(m.group(0))
+        if u and u not in seen:
+            seen.add(u)
+            found.append(u)
+    return found
+
+
+def build_link_text_document(
+    text: str,
+    font: QFont,
+    text_color: QColor,
+    link_color: QColor,
+    width: float,
+    align: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignLeft,
+) -> QTextDocument:
+    """Build a QTextDocument with URLs highlighted as underlined clickable anchors."""
+    doc = QTextDocument()
+    doc.setDocumentMargin(0.0)
+    doc.setDefaultFont(font)
+    opt = QTextOption()
+    opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    opt.setAlignment(align)
+    doc.setDefaultTextOption(opt)
+    doc.setTextWidth(max(12.0, width))
+
+    parts: list[str] = []
+    last = 0
+    lhex = link_color.name()
+    for m in _URL_RE.finditer(text):
+        if m.start() > last:
+            parts.append(html.escape(text[last : m.start()]))
+        raw = m.group(0)
+        trimmed = raw.rstrip(_TRAILING_PUNCT)
+        suffix = raw[len(trimmed) :]
+        href = html.escape(normalize_url(trimmed), quote=True)
+        parts.append(
+            f'<a href="{href}" style="color:{lhex}; text-decoration:underline;">'
+            f"{html.escape(trimmed)}</a>"
+        )
+        if suffix:
+            parts.append(html.escape(suffix))
+        last = m.end()
+    if last < len(text):
+        parts.append(html.escape(text[last:]))
+
+    body_html = "".join(parts).replace("\n", "<br/>")
+    tcol = text_color.name()
+    doc.setHtml(f'<div style="color:{tcol};">{body_html}</div>')
+    return doc
+
+
+def paint_rich_text(
+    painter: QPainter,
+    rect: QRectF,
+    text: str,
+    font: QFont,
+    text_color: QColor,
+    link_color: QColor,
+    align: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignLeft,
+    valign_center: bool = False,
+) -> None:
+    """Paint multi-line wrapped text with underlined hyperlinks inside `rect`."""
+    if not text:
+        return
+    doc = build_link_text_document(text, font, text_color, link_color, rect.width(), align=align)
+    doc_h = doc.size().height()
+    dy = max(0.0, (rect.height() - doc_h) * 0.5) if valign_center else 0.0
+    painter.save()
+    painter.setClipRect(rect)
+    painter.translate(rect.left(), rect.top() + dy)
+    doc.drawContents(painter)
+    painter.restore()
+
+
+def hit_test_hyperlink(
+    rect: QRectF,
+    local_pos: QPointF,
+    text: str,
+    font: QFont,
+    align: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignLeft,
+    valign_center: bool = False,
+) -> str | None:
+    """Return normalized URL if `local_pos` lands on a rendered hyperlink inside `rect`."""
+    if not text or not rect.contains(local_pos) or not extract_urls(text):
+        return None
+    doc = build_link_text_document(
+        text, font, QColor("#0F172A"), QColor("#1A73E8"), rect.width(), align=align
+    )
+    doc_h = doc.size().height()
+    dy = max(0.0, (rect.height() - doc_h) * 0.5) if valign_center else 0.0
+    rel = QPointF(local_pos.x() - rect.left(), local_pos.y() - (rect.top() + dy))
+    if rel.y() < 0 or rel.y() > doc_h + 4.0:
+        return None
+    anchor = doc.documentLayout().anchorAt(rel)
+    return anchor if anchor else None
+
+
+def shape_text_inner_rect(content_rect: QRectF, shape_type: str) -> QRectF:
+    """Usable inscribed text rectangle inside a rect or ellipse geometry."""
+    if shape_type == "ellipse":
+        # Inscribed rectangle inside an ellipse (~72% width/height) with clean padding
+        mx = max(16.0, content_rect.width() * 0.16)
+        my = max(12.0, content_rect.height() * 0.16)
+        return content_rect.adjusted(mx, my, -mx, -my)
+    return content_rect.adjusted(14.0, 10.0, -14.0, -10.0)
+
+
+def compute_shape_autofit_size(
+    text: str,
+    font_size: int,
+    cur_w: float,
+    cur_h: float,
+    shape_type: str = "rect",
+) -> tuple[float, float]:
+    """Auto-expand geometry to fit typed text: wrap lines first -> grow vertically, then horizontally."""
+    w = max(80.0, float(cur_w))
+    h = max(48.0, float(cur_h))
+    if not text.strip():
+        return w, h
+
+    font = QFont("Segoe UI", max(8, int(font_size)))
+    font.setWeight(QFont.Weight.Medium)
+    fm = QFontMetricsF(font)
+
+    pad_x = max(32.0, w * 0.32) if shape_type == "ellipse" else 28.0
+    pad_y = max(24.0, h * 0.32) if shape_type == "ellipse" else 20.0
+
+    # Measure required vertical height when wrapped at current width
+    def _measure_h(target_w: float) -> float:
+        px = max(32.0, target_w * 0.32) if shape_type == "ellipse" else 28.0
+        inner_w = max(36.0, target_w - px)
+        doc = QTextDocument()
+        doc.setDocumentMargin(0.0)
+        doc.setDefaultFont(font)
+        opt = QTextOption()
+        opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        doc.setDefaultTextOption(opt)
+        doc.setTextWidth(inner_w)
+        doc.setPlainText(text)
+        return doc.size().height()
+
+    # Step 1: wrap text at current width -> grow vertically first!
+    req_h = _measure_h(w)
+    needed_h = req_h / 0.68 if shape_type == "ellipse" else (req_h + pad_y)
+    if needed_h > h:
+        h = needed_h
+
+    # Step 2: if vertical growth makes geometry overly tall/narrow, expand horizontally too
+    max_ratio = 0.85 if shape_type == "ellipse" else 0.92
+    longest_word = max((fm.horizontalAdvance(tok) for tok in re.split(r"\s+", text) if tok), default=0.0)
+    min_w_for_word = longest_word / 0.68 + 12.0 if shape_type == "ellipse" else longest_word + 34.0
+    if min_w_for_word > w:
+        w = min(640.0, min_w_for_word)
+        req_h = _measure_h(w)
+        h = max(cur_h, req_h / 0.68 if shape_type == "ellipse" else (req_h + pad_y))
+
+    while h > w * max_ratio and w < 560.0:
+        w = min(560.0, w + 36.0)
+        req_h = _measure_h(w)
+        h = max(cur_h, req_h / 0.68 if shape_type == "ellipse" else (req_h + pad_y))
+
+    return round(w, 1), round(h, 1)
+
+
+def compute_smart_adaptive_font_size(
+    text: str,
+    base_font_size: int,
+    inner_rect: QRectF,
+    scale_hint: float = 1.0,
+) -> int:
+    """Compute smart-adaptive font size so text reflows and scales smoothly inside `inner_rect`."""
+    if not text.strip():
+        return max(8, int(base_font_size))
+    iw = max(24.0, inner_rect.width())
+    ih = max(18.0, inner_rect.height())
+
+    # Target size adapts gently with user's manual scale ratio, bounded [9..56]
+    target = max(9, min(56, int(round(base_font_size * max(0.55, min(2.8, scale_hint))))))
+
+    def _fits(sz: int) -> bool:
+        f = QFont("Segoe UI", sz)
+        f.setWeight(QFont.Weight.Medium)
+        doc = QTextDocument()
+        doc.setDocumentMargin(0.0)
+        doc.setDefaultFont(f)
+        opt = QTextOption()
+        opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        doc.setDefaultTextOption(opt)
+        doc.setTextWidth(iw)
+        doc.setPlainText(text)
+        return doc.size().height() <= ih + 2.0
+
+    sz = target
+    while sz > 8 and not _fits(sz):
+        sz -= 1
+    return sz
+
+
+def cardinal_port_point_for_model(model: BoardItem, port: str) -> QPointF:
+    """Return scene coordinate of cardinal port ('top', 'left', 'bottom', 'right') on `model`."""
+    r = model.bounding_rect()
+    cx = (r[0] + r[2]) * 0.5
+    cy = (r[1] + r[3]) * 0.5
+    if port == "top":
+        return QPointF(cx, r[1])
+    if port == "bottom":
+        return QPointF(cx, r[3])
+    if port == "left":
+        return QPointF(r[0], cy)
+    if port == "right":
+        return QPointF(r[2], cy)
+    return QPointF(cx, cy)
+
+
+def build_mindmap_bezier_path(
+    p1: QPointF,
+    p2: QPointF,
+    start_port: str = "",
+    end_port: str = "",
+) -> tuple[QPainterPath, QPointF, QPointF]:
+    """Build a smooth cubic Bezier curve between two cardinal ports, returning (path, c1, c2)."""
+    dist = math.hypot(p2.x() - p1.x(), p2.y() - p1.y())
+    ctrl_len = max(42.0, min(220.0, dist * 0.45))
+
+    n1 = PORT_NORMALS.get(start_port)
+    if n1 is None:
+        n1 = QPointF(1.0 if p2.x() >= p1.x() else -1.0, 0.0)
+    n2 = PORT_NORMALS.get(end_port)
+    if n2 is None:
+        n2 = QPointF(-1.0 if p2.x() >= p1.x() else 1.0, 0.0)
+
+    c1 = QPointF(p1.x() + n1.x() * ctrl_len, p1.y() + n1.y() * ctrl_len)
+    c2 = QPointF(p2.x() + n2.x() * ctrl_len, p2.y() + n2.y() * ctrl_len)
+    path = QPainterPath(p1)
+    path.cubicTo(c1, c2, p2)
+    return path, c1, c2
 
 
 def build_revcloud_path(rect: QRectF, arc_radius: float = 16.0) -> QPainterPath:
@@ -103,6 +374,11 @@ class BaseBoardGraphicsItem(QGraphicsObject):
         self._ctrl_dup_sources: list[BoardItem] = []
         self._ctrl_dup_active: list[tuple["BaseBoardGraphicsItem", BoardItem, QPointF]] = []
         self._crop_mode: bool = False
+        self._hovered_connect_port: str | None = None
+        self._highlight_connect_port: str | None = None
+        self._pressed_url: str | None = None
+        self._press_pos_local: QPointF | None = None
+        self._inline_editing: bool = False
 
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges, True)
@@ -121,6 +397,16 @@ class BaseBoardGraphicsItem(QGraphicsObject):
 
     def supports_crop(self) -> bool:
         return self.model.kind in ("image", "pdf_page")
+
+    def supports_quick_connect(self) -> bool:
+        if self.model.kind == "shape":
+            return self.model.data.get("shape_type", "rect") in ("rect", "ellipse")
+        return self.model.kind in ("sticky", "text")
+
+    def set_highlight_connect_port(self, port: str | None) -> None:
+        if self._highlight_connect_port != port:
+            self._highlight_connect_port = port
+            self.update()
 
     def set_crop_mode(self, enabled: bool) -> None:
         if not self.supports_crop():
@@ -147,7 +433,7 @@ class BaseBoardGraphicsItem(QGraphicsObject):
 
     def boundingRect(self) -> QRectF:
         r = self.content_rect()
-        margin = max(HANDLE_SIZE + 6.0, ROTATE_OFFSET + HANDLE_SIZE + 4.0)
+        margin = max(HANDLE_SIZE + 8.0, ROTATE_OFFSET + HANDLE_SIZE + 8.0, CONNECT_DOT_OFFSET + CONNECT_DOT_RADIUS + 10.0)
         return r.adjusted(-margin, -margin, margin, margin)
 
     def _handle_rects(self) -> dict[str, QRectF]:
@@ -173,6 +459,29 @@ class BaseBoardGraphicsItem(QGraphicsObject):
             handles["rot"] = QRectF(rot_pt.x() - hh - 1, rot_pt.y() - hh - 1, hs + 2, hs + 2)
         return handles
 
+    def connect_dot_rects(self) -> dict[str, QRectF]:
+        """Return 4 outer circular Quick-Connect dots at cardinal anchors 1=Top, 2=Left, 3=Bottom, 4=Right."""
+        if not self.supports_quick_connect() or self._crop_mode:
+            return {}
+        r = self.content_rect()
+        d = CONNECT_DOT_RADIUS * 2.0
+        off = CONNECT_DOT_OFFSET
+        centers = {
+            "top": QPointF(r.center().x(), r.top() - off),
+            "left": QPointF(r.left() - off, r.center().y()),
+            "bottom": QPointF(r.center().x(), r.bottom() + off),
+            "right": QPointF(r.right() + off, r.center().y()),
+        }
+        return {k: QRectF(pt.x() - CONNECT_DOT_RADIUS, pt.y() - CONNECT_DOT_RADIUS, d, d) for k, pt in centers.items()}
+
+    def _hit_connect_dot(self, local_pos: QPointF) -> str | None:
+        if not self.isSelected() or self.model.locked or self._crop_mode:
+            return None
+        for port, rect in self.connect_dot_rects().items():
+            if rect.adjusted(-5, -5, 5, 5).contains(local_pos):
+                return port
+        return None
+
     def _hit_handle(self, local_pos: QPointF) -> str | None:
         if not self.isSelected() or self.model.locked:
             return None
@@ -180,6 +489,24 @@ class BaseBoardGraphicsItem(QGraphicsObject):
             if rect.adjusted(-4, -4, 4, 4).contains(local_pos):
                 return name
         return None
+
+    # --- Hyperlink hooks (overridden by text-bearing items) ---
+
+    def _hyperlink_spec(self) -> tuple[str, QRectF, QFont, Qt.AlignmentFlag, bool] | None:
+        return None
+
+    def item_urls(self) -> list[str]:
+        spec = self._hyperlink_spec()
+        if not spec:
+            return []
+        return extract_urls(spec[0])
+
+    def _url_at_local_pos(self, local_pos: QPointF) -> str | None:
+        spec = self._hyperlink_spec()
+        if not spec:
+            return None
+        text, rect, font, align, valign_center = spec
+        return hit_test_hyperlink(rect, local_pos, text, font, align=align, valign_center=valign_center)
 
     def itemChange(self, change: QGraphicsItem.GraphicsItemChange, value: Any) -> Any:
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
@@ -190,23 +517,51 @@ class BaseBoardGraphicsItem(QGraphicsObject):
         elif change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
             if not bool(value):
                 self._crop_mode = False
+                self._hovered_connect_port = None
         return super().itemChange(change, value)
 
     def hoverMoveEvent(self, event) -> None:
+        port = self._hit_connect_dot(event.pos())
+        if port != self._hovered_connect_port:
+            self._hovered_connect_port = port
+            self.update()
+        if port is not None:
+            self.setCursor(Qt.CursorShape.CrossCursor)
+            self.setToolTip("Drag to connect (Mindmap)")
+            super().hoverMoveEvent(event)
+            return
+
         h = self._hit_handle(event.pos())
         if h == "rot":
             self.setCursor(Qt.CursorShape.CrossCursor)
+            self.setToolTip("")
         elif h in ("tl", "br"):
             self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+            self.setToolTip("")
         elif h in ("tr", "bl"):
             self.setCursor(Qt.CursorShape.SizeBDiagCursor)
+            self.setToolTip("")
         elif h in ("tm", "bm"):
             self.setCursor(Qt.CursorShape.SizeVerCursor)
+            self.setToolTip("")
         elif h in ("ml", "mr"):
             self.setCursor(Qt.CursorShape.SizeHorCursor)
+            self.setToolTip("")
         else:
-            self.setCursor(Qt.CursorShape.ArrowCursor)
+            url = self._url_at_local_pos(event.pos())
+            if url:
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+                self.setToolTip(f"Open link: {url}")
+            else:
+                self.setCursor(Qt.CursorShape.ArrowCursor)
+                self.setToolTip("")
         super().hoverMoveEvent(event)
+
+    def hoverLeaveEvent(self, event) -> None:
+        if self._hovered_connect_port is not None:
+            self._hovered_connect_port = None
+            self.update()
+        super().hoverLeaveEvent(event)
 
     def _view_snap_threshold(self) -> float:
         views = self.board_scene.views()
@@ -222,7 +577,19 @@ class BaseBoardGraphicsItem(QGraphicsObject):
         return QRectF(min_x, min_y, max(1.0, max_x - min_x), max(1.0, max_y - min_y))
 
     def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
+        self._pressed_url = None
+        self._press_pos_local = event.pos()
         if event.button() == Qt.MouseButton.LeftButton:
+            # 1. Check 4 outer Quick-Connect dots first!
+            port = self._hit_connect_dot(event.pos())
+            if port is not None:
+                views = self.board_scene.views()
+                if views and hasattr(views[0], "begin_quick_connect"):
+                    views[0].begin_quick_connect(self, port)
+                    event.accept()
+                    return
+
+            # 2. Check existing 8 resize handles & rotate handle
             h = self._hit_handle(event.pos())
             if h is not None:
                 self._active_handle = h
@@ -230,6 +597,9 @@ class BaseBoardGraphicsItem(QGraphicsObject):
                 self._before_snapshot = copy.deepcopy(self.model)
                 event.accept()
                 return
+
+            # 3. Record clickable hyperlink under cursor (opened on clean release without drag)
+            self._pressed_url = self._url_at_local_pos(event.pos())
 
             if not self.model.locked:
                 ctrl_held = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
@@ -508,6 +878,11 @@ class BaseBoardGraphicsItem(QGraphicsObject):
     def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         self.board_scene.clear_alignment_guides()
 
+        pressed_url = self._pressed_url
+        press_local = self._press_pos_local
+        self._pressed_url = None
+        self._press_pos_local = None
+
         if self._active_handle is not None and self._before_snapshot is not None:
             before = self._before_snapshot
             after = copy.deepcopy(self.model)
@@ -541,6 +916,7 @@ class BaseBoardGraphicsItem(QGraphicsObject):
             event.accept()
             return
 
+        moved_any = False
         if self._drag_group:
             before_list = [snap for _, snap, _ in self._drag_group]
             after_list = [copy.deepcopy(g.model) for g, _, _ in self._drag_group]
@@ -548,54 +924,99 @@ class BaseBoardGraphicsItem(QGraphicsObject):
             self._before_snapshot = None
             self._drag_start_scene = None
             if any(b.to_dict() != a.to_dict() for b, a in zip(before_list, after_list)):
+                moved_any = True
                 self.board_scene.push_modify_command(before_list, after_list, "Move Item")
             super().mouseReleaseEvent(event)
-            return
+        else:
+            super().mouseReleaseEvent(event)
 
-        super().mouseReleaseEvent(event)
+        # Open clicked hyperlink if it was a true click (no drag movement)
+        if pressed_url and not moved_any and press_local is not None:
+            dist = math.hypot(event.pos().x() - press_local.x(), event.pos().y() - press_local.y())
+            if dist < 4.0 and event.button() == Qt.MouseButton.LeftButton:
+                QDesktopServices.openUrl(QUrl(pressed_url))
 
     def paint_selection_overlay(self, painter: QPainter) -> None:
-        if not self.isSelected():
+        show_target_port = self._highlight_connect_port is not None
+        if not self.isSelected() and not show_target_port:
             return
         painter.save()
         r = self.content_rect()
-        if self._crop_mode:
-            pen = QPen(QColor("#F97316"), 2.0, Qt.PenStyle.DashLine)
-        elif self.model.locked:
-            pen = QPen(QColor("#D93025"), 1.6, Qt.PenStyle.DotLine)
-        else:
-            pen = QPen(QColor("#1A73E8"), 1.8, Qt.PenStyle.SolidLine)
-        pen.setCosmetic(True)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRect(r)
 
-        if self.model.locked:
-            badge = QRectF(r.right() - 22, r.top() + 4, 18, 18)
-            painter.setBrush(QBrush(QColor(217, 48, 37, 225)))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawRoundedRect(badge, 4, 4)
-            painter.setPen(QColor("#FFFFFF"))
-            painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
-            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, "L")
-        else:
-            handles = self._handle_rects()
-            if "rot" in handles:
-                rot_center = handles["rot"].center()
-                line_pen = QPen(QColor("#1A73E8"), 1.3)
-                line_pen.setCosmetic(True)
-                painter.setPen(line_pen)
-                painter.drawLine(QPointF(r.center().x(), r.top()), rot_center)
-            for name, hrect in handles.items():
-                painter.setBrush(QBrush(QColor("#FFFFFF")))
-                border = QColor("#F97316") if self._crop_mode else QColor("#1A73E8")
-                hpen = QPen(border, 1.6)
-                hpen.setCosmetic(True)
-                painter.setPen(hpen)
-                if name == "rot":
-                    painter.drawEllipse(hrect)
-                else:
-                    painter.drawRoundedRect(hrect, 2, 2)
+        if self.isSelected():
+            if self._crop_mode:
+                pen = QPen(QColor("#F97316"), 2.0, Qt.PenStyle.DashLine)
+            elif self.model.locked:
+                pen = QPen(QColor("#D93025"), 1.6, Qt.PenStyle.DotLine)
+            else:
+                pen = QPen(QColor("#1A73E8"), 1.8, Qt.PenStyle.SolidLine)
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(r)
+
+            if self.model.locked:
+                badge = QRectF(r.right() - 22, r.top() + 4, 18, 18)
+                painter.setBrush(QBrush(QColor(217, 48, 37, 225)))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.drawRoundedRect(badge, 4, 4)
+                painter.setPen(QColor("#FFFFFF"))
+                painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+                painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, "L")
+            else:
+                handles = self._handle_rects()
+                if "rot" in handles:
+                    rot_center = handles["rot"].center()
+                    line_pen = QPen(QColor("#1A73E8"), 1.3)
+                    line_pen.setCosmetic(True)
+                    painter.setPen(line_pen)
+                    painter.drawLine(QPointF(r.center().x(), r.top()), rot_center)
+                for name, hrect in handles.items():
+                    painter.setBrush(QBrush(QColor("#FFFFFF")))
+                    border = QColor("#F97316") if self._crop_mode else QColor("#1A73E8")
+                    hpen = QPen(border, 1.6)
+                    hpen.setCosmetic(True)
+                    painter.setPen(hpen)
+                    if name == "rot":
+                        painter.drawEllipse(hrect)
+                    else:
+                        painter.drawRoundedRect(hrect, 2, 2)
+
+                # 4 outer circular Quick-Connect Mindmap dots (1=Top, 2=Left, 3=Bottom, 4=Right)
+                for port, drect in self.connect_dot_rects().items():
+                    is_hi = port in (self._hovered_connect_port, self._highlight_connect_port)
+                    center = drect.center()
+                    rad = CONNECT_DOT_RADIUS + (1.5 if is_hi else 0.0)
+                    if is_hi:
+                        painter.setBrush(Qt.BrushStyle.NoBrush)
+                        halo = QPen(QColor(56, 189, 248, 140), 2.6)
+                        halo.setCosmetic(True)
+                        painter.setPen(halo)
+                        painter.drawEllipse(center, rad + 4.5, rad + 4.5)
+                    painter.setBrush(QBrush(QColor("#38BDF8" if is_hi else "#1A73E8")))
+                    dpen = QPen(QColor("#FFFFFF"), 1.8)
+                    dpen.setCosmetic(True)
+                    painter.setPen(dpen)
+                    painter.drawEllipse(center, rad, rad)
+        elif show_target_port:
+            # Show snap target indicator on unselected destination shape during Quick Connect drag
+            dots = self.connect_dot_rects()
+            for port, drect in dots.items():
+                is_hi = port == self._highlight_connect_port
+                center = drect.center()
+                rad = (CONNECT_DOT_RADIUS + 2.0) if is_hi else (CONNECT_DOT_RADIUS - 0.5)
+                if is_hi:
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    halo = QPen(QColor(56, 189, 248, 175), 3.0)
+                    halo.setCosmetic(True)
+                    painter.setPen(halo)
+                    painter.drawEllipse(center, rad + 5.0, rad + 5.0)
+                painter.setBrush(QBrush(QColor("#38BDF8" if is_hi else "#1A73E8")))
+                dpen = QPen(QColor("#FFFFFF"), 1.8)
+                dpen.setCosmetic(True)
+                painter.setPen(dpen)
+                painter.drawEllipse(center, rad, rad)
+
         painter.restore()
 
 
@@ -674,14 +1095,21 @@ class StrokeGraphicsItem(BaseBoardGraphicsItem):
 
 
 class StickyNoteItem(BaseBoardGraphicsItem):
-    """Architectural pastel sticky note with inline double-click editing."""
+    """Architectural pastel sticky note with inline double-click editing and clickable hyperlinks."""
+
+    def _hyperlink_spec(self) -> tuple[str, QRectF, QFont, Qt.AlignmentFlag, bool] | None:
+        text = self.model.data.get("text", "")
+        if not text:
+            return None
+        font_size = int(self.model.data.get("font_size", 14))
+        return (text, self.content_rect().adjusted(14, 18, -14, -12), QFont("Segoe UI", font_size), Qt.AlignmentFlag.AlignLeft, False)
 
     def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if self.model.locked:
             return
         before = copy.deepcopy(self.model)
         text, ok = QInputDialog.getMultiLineText(
-            None, "Sticky Note", "Nội dung ghi chú / Note text:", self.model.data.get("text", "")
+            None, "Sticky Note", "Note text:", self.model.data.get("text", "")
         )
         if ok and text != self.model.data.get("text", ""):
             self.model.data["text"] = text
@@ -715,30 +1143,47 @@ class StickyNoteItem(BaseBoardGraphicsItem):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawRoundedRect(bar, 8, 8)
 
-        # Text
-        painter.setPen(text_color)
-        painter.setFont(QFont("Segoe UI", font_size))
+        # Text with hyperlink styling
         text_rect = r.adjusted(14, 18, -14, -12)
         text = self.model.data.get("text", "")
+        font = QFont("Segoe UI", font_size)
         if not text:
             muted = QColor(text_color)
             muted.setAlpha(110)
             painter.setPen(muted)
-            text = "Double-click to edit..."
-        painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, text)
+            painter.setFont(font)
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, "Double-click to edit...")
+        elif extract_urls(text):
+            link_col = QColor("#60A5FA") if bg.lightness() < 120 else QColor("#0B57D0")
+            paint_rich_text(painter, text_rect, text, font, text_color, link_col, align=Qt.AlignmentFlag.AlignLeft, valign_center=False)
+        else:
+            painter.setPen(text_color)
+            painter.setFont(font)
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, text)
         painter.restore()
         self.paint_selection_overlay(painter)
 
 
 class TextBoxItem(BaseBoardGraphicsItem):
-    """Editable rich-style text annotation box."""
+    """Editable rich-style text annotation box with clickable hyperlinks."""
+
+    def _text_font(self) -> QFont:
+        font_size = int(self.model.data.get("font_size", 18))
+        font = QFont("Segoe UI", font_size)
+        font.setBold(bool(self.model.data.get("bold", False)))
+        font.setItalic(bool(self.model.data.get("italic", False)))
+        return font
+
+    def _hyperlink_spec(self) -> tuple[str, QRectF, QFont, Qt.AlignmentFlag, bool] | None:
+        text = self.model.data.get("text", "Text")
+        return (text, self.content_rect().adjusted(6, 4, -6, -4), self._text_font(), Qt.AlignmentFlag.AlignLeft, False)
 
     def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if self.model.locked:
             return
         before = copy.deepcopy(self.model)
         text, ok = QInputDialog.getMultiLineText(
-            None, "Text Box", "Nội dung văn bản / Text:", self.model.data.get("text", "")
+            None, "Text Box", "Text:", self.model.data.get("text", "")
         )
         if ok and text != self.model.data.get("text", ""):
             self.model.data["text"] = text
@@ -750,20 +1195,99 @@ class TextBoxItem(BaseBoardGraphicsItem):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         r = self.content_rect()
         color = QColor(self.model.data.get("color", "#0F172A"))
-        font_size = int(self.model.data.get("font_size", 18))
-        font = QFont("Segoe UI", font_size)
-        font.setBold(bool(self.model.data.get("bold", False)))
-        font.setItalic(bool(self.model.data.get("italic", False)))
-        painter.setFont(font)
-        painter.setPen(color)
+        font = self._text_font()
         text = self.model.data.get("text", "Text")
-        painter.drawText(r.adjusted(6, 4, -6, -4), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, text)
+        text_rect = r.adjusted(6, 4, -6, -4)
+        if extract_urls(text):
+            link_col = QColor("#60A5FA") if color.lightness() > 160 else QColor("#1A73E8")
+            paint_rich_text(painter, text_rect, text, font, color, link_col, align=Qt.AlignmentFlag.AlignLeft, valign_center=False)
+        else:
+            painter.setFont(font)
+            painter.setPen(color)
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, text)
         painter.restore()
         self.paint_selection_overlay(painter)
 
 
 class ShapeGraphicsItem(BaseBoardGraphicsItem):
-    """Vector geometric shapes: rect, ellipse, line, arrow."""
+    """Vector geometric shapes (rect, ellipse, line, arrow) with inline quick text & smart-adaptive scaling."""
+
+    def supports_text(self) -> bool:
+        return self.model.data.get("shape_type", "rect") in ("rect", "ellipse")
+
+    def _effective_text_colors(self) -> tuple[QColor, QColor]:
+        fill_hex = str(self.model.data.get("fill_color", "transparent"))
+        explicit = self.model.data.get("text_color")
+        if fill_hex and fill_hex != "transparent":
+            fc = QColor(fill_hex)
+            is_dark_bg = fc.isValid() and fc.lightness() < 125
+        else:
+            is_dark_bg = self.board_scene.document.background == "dark_blueprint"
+
+        text_col = QColor(explicit) if explicit else QColor("#F8FAFC" if is_dark_bg else "#0F172A")
+        link_col = QColor("#93C5FD" if is_dark_bg else "#0B57D0")
+        return text_col, link_col
+
+    def _adaptive_font(self) -> tuple[QFont, QRectF]:
+        r = self.content_rect()
+        stype = self.model.data.get("shape_type", "rect")
+        inner = shape_text_inner_rect(r, stype)
+        text = str(self.model.data.get("text", ""))
+        base_fs = int(self.model.data.get("font_size", 14))
+        ref_w = float(self.model.data.get("text_ref_w", 0.0) or 0.0)
+        ref_h = float(self.model.data.get("text_ref_h", 0.0) or 0.0)
+        if ref_w > 10.0 and ref_h > 10.0:
+            scale_hint = math.sqrt((r.width() * r.height()) / max(1.0, ref_w * ref_h))
+        else:
+            scale_hint = 1.0
+        eff_sz = compute_smart_adaptive_font_size(text, base_fs, inner, scale_hint=scale_hint)
+        font = QFont("Segoe UI", eff_sz)
+        font.setWeight(QFont.Weight.Medium)
+        return font, inner
+
+    def _hyperlink_spec(self) -> tuple[str, QRectF, QFont, Qt.AlignmentFlag, bool] | None:
+        if not self.supports_text() or self._inline_editing:
+            return None
+        text = str(self.model.data.get("text", ""))
+        if not text:
+            return None
+        font, inner = self._adaptive_font()
+        return (text, inner, font, Qt.AlignmentFlag.AlignCenter, True)
+
+    def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
+        if self.model.locked or not self.supports_text():
+            return
+        views = self.board_scene.views()
+        if views and hasattr(views[0], "start_inline_shape_edit"):
+            views[0].start_inline_shape_edit(self)
+            event.accept()
+            return
+        # Fallback if edited without a view attached
+        before = copy.deepcopy(self.model)
+        text, ok = QInputDialog.getMultiLineText(None, "Shape Text", "Text:", str(self.model.data.get("text", "")))
+        if ok:
+            self.apply_text_with_autofit(text, before=before)
+
+    def apply_text_with_autofit(self, text: str, before: BoardItem | None = None) -> None:
+        """Set text on this shape, auto-expanding vertically then horizontally, and record Undo if `before` given."""
+        stype = str(self.model.data.get("shape_type", "rect"))
+        fs = int(self.model.data.get("font_size", 14))
+        self.model.data["text"] = text
+        if text.strip():
+            new_w, new_h = compute_shape_autofit_size(text, fs, self.model.width, self.model.height, stype)
+            # Expand centered cleanly
+            cx = self.model.x + self.model.width * 0.5
+            cy = self.model.y + self.model.height * 0.5
+            self.model.width = new_w
+            self.model.height = new_h
+            self.model.x = cx - new_w * 0.5
+            self.model.y = cy - new_h * 0.5
+            self.model.data["text_ref_w"] = new_w
+            self.model.data["text_ref_h"] = new_h
+        self.sync_from_model()
+        self.board_scene.update_connectors_for(self.item_id)
+        if before is not None and before.to_dict() != self.model.to_dict():
+            self.board_scene.push_modify_command([before], [copy.deepcopy(self.model)], "Edit Shape Text")
 
     def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
         painter.save()
@@ -782,7 +1306,7 @@ class ShapeGraphicsItem(BaseBoardGraphicsItem):
             painter.setBrush(Qt.BrushStyle.NoBrush)
 
         if stype == "rect":
-            painter.drawRoundedRect(r, 6, 6)
+            painter.drawRoundedRect(r, 8, 8)
         elif stype == "ellipse":
             painter.drawEllipse(r)
         elif stype == "line":
@@ -792,6 +1316,23 @@ class ShapeGraphicsItem(BaseBoardGraphicsItem):
             painter.drawLine(p1, p2)
             painter.setBrush(QBrush(stroke_col))
             painter.drawPolygon(build_arrow_head(p1, p2, max(12.0, sw * 4.2)))
+
+        # Smart-adaptive centered text + hyperlink rendering inside rect / ellipse
+        if self.supports_text() and not self._inline_editing:
+            text = str(self.model.data.get("text", ""))
+            if text:
+                font, inner = self._adaptive_font()
+                text_col, link_col = self._effective_text_colors()
+                paint_rich_text(
+                    painter,
+                    inner,
+                    text,
+                    font,
+                    text_col,
+                    link_col,
+                    align=Qt.AlignmentFlag.AlignCenter,
+                    valign_center=True,
+                )
 
         painter.restore()
         self.paint_selection_overlay(painter)
@@ -821,7 +1362,7 @@ class RevCloudGraphicsItem(BaseBoardGraphicsItem):
 
 
 class ConnectorGraphicsItem(BaseBoardGraphicsItem):
-    """Smart connector arrow between two items or arbitrary points."""
+    """Smart connector arrow between two items or arbitrary points (straight or curved Bezier mindmap)."""
 
     def sync_from_model(self) -> None:
         self.prepareGeometryChange()
@@ -835,16 +1376,18 @@ class ConnectorGraphicsItem(BaseBoardGraphicsItem):
     def update_endpoints_from_anchors(self) -> None:
         s_id = self.model.data.get("start_item_id", "")
         e_id = self.model.data.get("end_item_id", "")
+        s_port = str(self.model.data.get("start_port", ""))
+        e_port = str(self.model.data.get("end_port", ""))
         if s_id:
             s_model = self.board_scene.document.get_item(s_id)
             if s_model and not s_model.deleted:
-                r = s_model.bounding_rect()
-                self.model.data["start_pt"] = [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5]
+                pt = cardinal_port_point_for_model(s_model, s_port)
+                self.model.data["start_pt"] = [pt.x(), pt.y()]
         if e_id:
             e_model = self.board_scene.document.get_item(e_id)
             if e_model and not e_model.deleted:
-                r = e_model.bounding_rect()
-                self.model.data["end_pt"] = [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5]
+                pt = cardinal_port_point_for_model(e_model, e_port)
+                self.model.data["end_pt"] = [pt.x(), pt.y()]
         self.prepareGeometryChange()
         self.update()
 
@@ -853,14 +1396,32 @@ class ConnectorGraphicsItem(BaseBoardGraphicsItem):
         ep = self.model.data.get("end_pt", [self.model.x + 150.0, self.model.y + 60.0])
         return QPointF(sp[0], sp[1]), QPointF(ep[0], ep[1])
 
-    def content_rect(self) -> QRectF:
-        p1, p2 = self._pts()
-        return QRectF(p1, p2).normalized().adjusted(-18, -18, 18, 18)
+    def _is_curved(self) -> bool:
+        return bool(
+            self.model.data.get("curved", False)
+            or self.model.data.get("start_port")
+            or self.model.data.get("end_port")
+        )
 
-    def shape(self) -> QPainterPath:
+    def _curve_path(self) -> tuple[QPainterPath, QPointF, QPointF]:
         p1, p2 = self._pts()
+        if self._is_curved():
+            return build_mindmap_bezier_path(
+                p1,
+                p2,
+                str(self.model.data.get("start_port", "")),
+                str(self.model.data.get("end_port", "")),
+            )
         path = QPainterPath(p1)
         path.lineTo(p2)
+        return path, p1, p1
+
+    def content_rect(self) -> QRectF:
+        path, _, _ = self._curve_path()
+        return path.boundingRect().adjusted(-20, -20, 20, 20)
+
+    def shape(self) -> QPainterPath:
+        path, _, _ = self._curve_path()
         stroker = QPainterPathStroker()
         stroker.setWidth(16.0)
         return stroker.createStroke(path)
@@ -869,28 +1430,32 @@ class ConnectorGraphicsItem(BaseBoardGraphicsItem):
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p1, p2 = self._pts()
+        path, _, c2 = self._curve_path()
         col = QColor(self.model.data.get("stroke_color", "#2563EB"))
         sw = float(self.model.data.get("stroke_width", 2.5))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(col, sw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        painter.drawLine(p1, p2)
+        painter.drawPath(path)
 
-        # Start dot & end arrow
+        # Start anchor dot & directional arrowhead
         painter.setBrush(QBrush(col))
+        painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(p1, 4.0, 4.0)
         if self.model.data.get("arrow_end", True):
-            painter.drawPolygon(build_arrow_head(p1, p2, max(12.0, sw * 4.5)))
+            tail_ref = c2 if (self._is_curved() and math.hypot(p2.x() - c2.x(), p2.y() - c2.y()) > 1e-2) else p1
+            painter.drawPolygon(build_arrow_head(tail_ref, p2, max(12.0, sw * 4.4)))
 
         if self.isSelected():
-            sel_pen = QPen(QColor("#2563EB"), 1.5, Qt.PenStyle.DashLine)
+            sel_pen = QPen(QColor("#38BDF8"), 1.6, Qt.PenStyle.DashLine)
             sel_pen.setCosmetic(True)
             painter.setPen(sel_pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawLine(p1, p2)
+            painter.drawPath(path)
         painter.restore()
 
 
 class CalloutGraphicsItem(BaseBoardGraphicsItem):
-    """Architectural leader callout (target dot -> elbow leader -> editable label box)."""
+    """Architectural leader callout (target dot -> elbow leader -> editable label box with hyperlinks)."""
 
     def sync_from_model(self) -> None:
         self.prepareGeometryChange()
@@ -907,6 +1472,12 @@ class CalloutGraphicsItem(BaseBoardGraphicsItem):
         bh = float(self.model.data.get("box_h", 64.0))
         return QPointF(tp[0], tp[1]), QRectF(bp[0], bp[1], bw, bh)
 
+    def _hyperlink_spec(self) -> tuple[str, QRectF, QFont, Qt.AlignmentFlag, bool] | None:
+        _, box = self._geom()
+        text = str(self.model.data.get("text", "Callout"))
+        font_size = int(self.model.data.get("font_size", 12))
+        return (text, box.adjusted(10, 6, -10, -6), QFont("Segoe UI", font_size, QFont.Weight.Medium), Qt.AlignmentFlag.AlignLeft, True)
+
     def content_rect(self) -> QRectF:
         tp, box = self._geom()
         return box.united(QRectF(tp.x() - 10, tp.y() - 10, 20, 20)).adjusted(-6, -6, 6, 6)
@@ -916,7 +1487,7 @@ class CalloutGraphicsItem(BaseBoardGraphicsItem):
             return
         before = copy.deepcopy(self.model)
         text, ok = QInputDialog.getMultiLineText(
-            None, "Callout Note", "Nội dung chỉ dẫn / Callout text:", self.model.data.get("text", "")
+            None, "Callout Note", "Callout text:", self.model.data.get("text", "")
         )
         if ok and text != self.model.data.get("text", ""):
             self.model.data["text"] = text
@@ -963,13 +1534,20 @@ class CalloutGraphicsItem(BaseBoardGraphicsItem):
         painter.setPen(QPen(stroke_col, 1.8))
         painter.drawRoundedRect(box, 8, 8)
 
-        painter.setPen(text_col)
-        painter.setFont(QFont("Segoe UI", font_size, QFont.Weight.Medium))
-        painter.drawText(
-            box.adjusted(10, 6, -10, -6),
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap,
-            self.model.data.get("text", "Callout"),
-        )
+        text = str(self.model.data.get("text", "Callout"))
+        font = QFont("Segoe UI", font_size, QFont.Weight.Medium)
+        text_rect = box.adjusted(10, 6, -10, -6)
+        if extract_urls(text):
+            link_col = QColor("#60A5FA") if fill_col.lightness() < 120 else QColor("#0B57D0")
+            paint_rich_text(painter, text_rect, text, font, text_col, link_col, align=Qt.AlignmentFlag.AlignLeft, valign_center=True)
+        else:
+            painter.setPen(text_col)
+            painter.setFont(font)
+            painter.drawText(
+                text_rect,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap,
+                text,
+            )
         painter.restore()
         self.paint_selection_overlay(painter)
 

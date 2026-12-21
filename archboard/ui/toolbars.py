@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import copy
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QButtonGroup,
-    QColorDialog,
     QFrame,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QSlider,
     QToolButton,
 )
@@ -21,6 +21,7 @@ from archboard.canvas.items import BaseBoardGraphicsItem
 from archboard.canvas.scene import BoardScene
 from archboard.i18n import tr
 from archboard.themes import INK_PALETTE
+from archboard.ui.color_dialog import MaterialColorDialog
 from archboard.ui.icons import make_color_swatch_icon, make_tool_icon
 from archboard.ui.material_widgets import MaterialStepper
 
@@ -30,6 +31,25 @@ def _apply_pill_shadow(widget: QFrame, dark_mode: bool = False) -> None:
     # per-frame full-overlay recompositing lag on Windows. Crisp Material 3 elevation borders
     # in themes.py keep floating pills sharp at 60 FPS.
     widget.setGraphicsEffect(None)
+
+
+def _style_popup_menu(menu: QMenu, dark_mode: bool) -> None:
+    if dark_mode:
+        menu.setStyleSheet(
+            "QMenu { background-color: #2B303A; color: #E8ECF2; border: 1px solid #495160; "
+            "border-radius: 12px; padding: 6px; }"
+            "QMenu::item { padding: 8px 14px; border-radius: 8px; font-size: 13px; }"
+            "QMenu::item:selected { background-color: #36455A; color: #C2E7FF; }"
+            "QMenu::separator { height: 1px; background: #434B59; margin: 4px 8px; }"
+        )
+    else:
+        menu.setStyleSheet(
+            "QMenu { background-color: #F4F6FA; color: #1F242D; border: 1px solid #C9D3E2; "
+            "border-radius: 12px; padding: 6px; }"
+            "QMenu::item { padding: 8px 14px; border-radius: 8px; font-size: 13px; }"
+            "QMenu::item:selected { background-color: #D3E3FD; color: #0B57D0; }"
+            "QMenu::separator { height: 1px; background: #D2DAE6; margin: 4px 8px; }"
+        )
 
 
 class FloatingToolDock(QFrame):
@@ -147,7 +167,7 @@ class FloatingToolDock(QFrame):
             self._swatch_buttons[hex_col] = sbtn
             outer.addWidget(sbtn)
 
-        # Custom color picker (unified vector palette icon)
+        # Custom color picker (unified MaterialColorDialog)
         self.btn_custom_color = QToolButton()
         self.btn_custom_color.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_custom_color.setFixedSize(34, 34)
@@ -201,9 +221,14 @@ class FloatingToolDock(QFrame):
         self.ink_color_changed.emit(hex_col)
 
     def _pick_custom_color(self) -> None:
-        col = QColorDialog.getColor(QColor(self._current_color), self)
-        if col.isValid():
-            self.set_active_color(col.name())
+        chosen = MaterialColorDialog.pick_color(
+            self._current_color,
+            parent=self,
+            dark_mode=self._dark_mode,
+            allow_transparent=False,
+        )
+        if chosen:
+            self.set_active_color(chosen)
 
     def refresh_theme(self, dark_mode: bool) -> None:
         self._dark_mode = dark_mode
@@ -234,7 +259,7 @@ class FloatingToolDock(QFrame):
 
 
 class ContextSelectionBar(QFrame):
-    """Floating Material 3 contextual action bar with MaterialStepper and unified icons."""
+    """Floating Material 3 contextual action bar with MaterialStepper, Quick Align, Mindmap Arrange, and Link opener."""
 
     def __init__(self, scene: BoardScene, dark_mode: bool = False, parent=None) -> None:
         super().__init__(parent)
@@ -242,6 +267,7 @@ class ContextSelectionBar(QFrame):
         self.board_scene = scene
         self._dark_mode = dark_mode
         self._items: list[BaseBoardGraphicsItem] = []
+        self._selection_urls: list[str] = []
         self._dividers: list[QFrame] = []
 
         _apply_pill_shadow(self, dark_mode)
@@ -275,6 +301,85 @@ class ContextSelectionBar(QFrame):
         self.font_stepper = MaterialStepper(minimum=8, maximum=96, step=2, value=16, dark_mode=dark_mode)
         self.font_stepper.valueChanged.connect(self._change_font_size)
         lay.addWidget(self.font_stepper)
+
+        # Quick Align menu button (visible when >= 2 non-connector objects are selected)
+        dropdown_btn_qss = (
+            "QToolButton { padding-left: 10px; padding-right: 22px; }"
+            "QToolButton::menu-indicator { subcontrol-origin: padding; subcontrol-position: right center; right: 6px; }"
+        )
+        self.btn_quick_align = QToolButton()
+        self.btn_quick_align.setObjectName("TonalPillBtn")
+        self.btn_quick_align.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.btn_quick_align.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.btn_quick_align.setIcon(make_tool_icon("align_quick", dark_mode=dark_mode, size=18))
+        self.btn_quick_align.setIconSize(QSize(18, 18))
+        self.btn_quick_align.setText(tr("ctx.quick_align"))
+        self.btn_quick_align.setFixedHeight(36)
+        self.btn_quick_align.setStyleSheet(dropdown_btn_qss)
+        self.btn_quick_align.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._align_menu = QMenu(self.btn_quick_align)
+        self._align_actions: list[tuple[str, str, str, QAction]] = []
+        align_specs = (
+            ("left", "align_left", "ctx.align_left"),
+            ("center_x", "align_center_x", "ctx.align_center_x"),
+            ("right", "align_right", "ctx.align_right"),
+            ("top", "align_top", "ctx.align_top"),
+            ("center_y", "align_center_y", "ctx.align_center_y"),
+            ("bottom", "align_bottom", "ctx.align_bottom"),
+        )
+        for idx, (mode, ico, key) in enumerate(align_specs):
+            if idx == 3:
+                self._align_menu.addSeparator()
+            act = self._align_menu.addAction(
+                make_tool_icon(ico, dark_mode=dark_mode, size=18),
+                tr(key),
+            )
+            act.triggered.connect(lambda checked=False, m=mode: self._run_quick_align(m))
+            self._align_actions.append((mode, ico, key, act))
+        _style_popup_menu(self._align_menu, dark_mode)
+        self.btn_quick_align.setMenu(self._align_menu)
+        self.btn_quick_align.setVisible(False)
+        lay.addWidget(self.btn_quick_align)
+
+        # Arrange Mindmap menu button (visible when selection contains connected items)
+        self.btn_arrange_mindmap = QToolButton()
+        self.btn_arrange_mindmap.setObjectName("TonalPillBtn")
+        self.btn_arrange_mindmap.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.btn_arrange_mindmap.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.btn_arrange_mindmap.setIcon(make_tool_icon("mindmap", dark_mode=dark_mode, size=18))
+        self.btn_arrange_mindmap.setIconSize(QSize(18, 18))
+        self.btn_arrange_mindmap.setText(tr("ctx.arrange_mindmap"))
+        self.btn_arrange_mindmap.setFixedHeight(36)
+        self.btn_arrange_mindmap.setStyleSheet(dropdown_btn_qss)
+        self.btn_arrange_mindmap.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._mindmap_menu = QMenu(self.btn_arrange_mindmap)
+        self._act_mindmap_lr = self._mindmap_menu.addAction(
+            make_tool_icon("mindmap_lr", dark_mode=dark_mode, size=18),
+            tr("ctx.mindmap_lr"),
+        )
+        self._act_mindmap_lr.triggered.connect(lambda: self._run_arrange_mindmap("lr"))
+        self._act_mindmap_tb = self._mindmap_menu.addAction(
+            make_tool_icon("mindmap_tb", dark_mode=dark_mode, size=18),
+            tr("ctx.mindmap_tb"),
+        )
+        self._act_mindmap_tb.triggered.connect(lambda: self._run_arrange_mindmap("tb"))
+        _style_popup_menu(self._mindmap_menu, dark_mode)
+        self.btn_arrange_mindmap.setMenu(self._mindmap_menu)
+        self.btn_arrange_mindmap.setVisible(False)
+        lay.addWidget(self.btn_arrange_mindmap)
+
+        # Open Link button (visible when selected item(s) contain one or more URLs)
+        self.btn_open_link = QToolButton()
+        self.btn_open_link.setObjectName("TonalPillBtn")
+        self.btn_open_link.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.btn_open_link.setIcon(make_tool_icon("external_link", dark_mode=dark_mode, size=17))
+        self.btn_open_link.setIconSize(QSize(17, 17))
+        self.btn_open_link.setText(tr("ctx.open_link"))
+        self.btn_open_link.setFixedHeight(36)
+        self.btn_open_link.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_open_link.clicked.connect(self._open_selection_links)
+        self.btn_open_link.setVisible(False)
+        lay.addWidget(self.btn_open_link)
 
         lay.addWidget(self._divider())
 
@@ -345,6 +450,15 @@ class ContextSelectionBar(QFrame):
         for d in self._dividers:
             d.setStyleSheet(f"background-color: {div_col}; border: none;")
         self.font_stepper.refresh_theme(dark_mode)
+        self.btn_quick_align.setIcon(make_tool_icon("align_quick", dark_mode=dark_mode, size=18))
+        for _mode, ico, _key, act in self._align_actions:
+            act.setIcon(make_tool_icon(ico, dark_mode=dark_mode, size=18))
+        _style_popup_menu(self._align_menu, dark_mode)
+        self.btn_arrange_mindmap.setIcon(make_tool_icon("mindmap", dark_mode=dark_mode, size=18))
+        self._act_mindmap_lr.setIcon(make_tool_icon("mindmap_lr", dark_mode=dark_mode, size=18))
+        self._act_mindmap_tb.setIcon(make_tool_icon("mindmap_tb", dark_mode=dark_mode, size=18))
+        _style_popup_menu(self._mindmap_menu, dark_mode)
+        self.btn_open_link.setIcon(make_tool_icon("external_link", dark_mode=dark_mode, size=17))
         self.btn_crop.setIcon(make_tool_icon("crop", dark_mode=dark_mode, size=20))
         self.btn_reset_crop.setIcon(make_tool_icon("reset_crop", dark_mode=dark_mode, size=20))
         self.btn_rot90.setIcon(make_tool_icon("rotate_90", dark_mode=dark_mode, size=20))
@@ -358,6 +472,13 @@ class ContextSelectionBar(QFrame):
     def retranslate(self) -> None:
         self.btn_color.setText(tr("ctx.color"))
         self.btn_fill.setText(tr("ctx.fill"))
+        self.btn_quick_align.setText(tr("ctx.quick_align"))
+        for _mode, _ico, key, act in self._align_actions:
+            act.setText(tr(key))
+        self.btn_arrange_mindmap.setText(tr("ctx.arrange_mindmap"))
+        self._act_mindmap_lr.setText(tr("ctx.mindmap_lr"))
+        self._act_mindmap_tb.setText(tr("ctx.mindmap_tb"))
+        self.btn_open_link.setText(tr("ctx.open_link"))
         self.opacity_lbl.setText(tr("ctx.opacity"))
         self.btn_crop.setToolTip(tr("ctx.crop"))
         self.btn_reset_crop.setToolTip(tr("ctx.reset_crop"))
@@ -370,6 +491,7 @@ class ContextSelectionBar(QFrame):
     def update_for_selection(self, items: list[BaseBoardGraphicsItem]) -> None:
         self._items = items
         if not items:
+            self._selection_urls = []
             self.setVisible(False)
             return
         self.setVisible(True)
@@ -378,13 +500,32 @@ class ContextSelectionBar(QFrame):
 
         has_color = bool(kinds & {"stroke", "shape", "connector", "revcloud", "callout", "text", "sticky", "frame"})
         has_fill = bool(kinds & {"shape", "revcloud", "callout", "sticky", "frame"})
-        has_font = bool(kinds & {"sticky", "text", "callout"})
+        has_font = bool(kinds & {"sticky", "text", "callout"}) or any(
+            g.model.kind == "shape" and g.model.data.get("shape_type") in ("rect", "ellipse")
+            for g in items
+        )
         has_crop = len(items) == 1 and first.supports_crop()
         has_rot = any(g.supports_rotate() for g in items)
+        alignable_count = sum(1 for g in items if not g.model.locked and g.model.kind != "connector")
+        has_mindmap = self.board_scene.selected_has_mindmap_connections()
+
+        urls: list[str] = []
+        seen_urls: set[str] = set()
+        for g in items:
+            for u in g.item_urls():
+                if u not in seen_urls:
+                    seen_urls.add(u)
+                    urls.append(u)
+        self._selection_urls = urls
 
         self.btn_color.setVisible(has_color)
         self.btn_fill.setVisible(has_fill)
         self.font_stepper.setVisible(has_font)
+        self.btn_quick_align.setVisible(alignable_count >= 2)
+        self.btn_arrange_mindmap.setVisible(has_mindmap)
+        self.btn_open_link.setVisible(bool(urls))
+        if urls:
+            self.btn_open_link.setToolTip(urls[0] if len(urls) == 1 else f"{len(urls)} links")
         self.btn_crop.setVisible(has_crop)
         self.btn_reset_crop.setVisible(has_crop)
         self.btn_rot90.setVisible(has_rot)
@@ -408,18 +549,49 @@ class ContextSelectionBar(QFrame):
 
         if has_font:
             self.font_stepper.blockSignals(True)
-            self.font_stepper.setValue(int(first.model.data.get("font_size", 16)))
+            self.font_stepper.setValue(int(first.model.data.get("font_size", 14 if first.model.kind == "shape" else 16)))
             self.font_stepper.blockSignals(False)
 
         self.adjustSize()
 
+    def _run_quick_align(self, mode: str) -> None:
+        self.board_scene.quick_align_selected(mode)
+
+    def _run_arrange_mindmap(self, direction: str) -> None:
+        self.board_scene.quick_arrange_mindmap(direction)
+
+    def _open_selection_links(self) -> None:
+        if not self._selection_urls:
+            return
+        if len(self._selection_urls) == 1:
+            QDesktopServices.openUrl(QUrl(self._selection_urls[0]))
+            return
+        menu = QMenu(self.btn_open_link)
+        _style_popup_menu(menu, self._dark_mode)
+        for u in self._selection_urls:
+            label = u if len(u) <= 46 else f"{u[:43]}..."
+            act = menu.addAction(make_tool_icon("external_link", dark_mode=self._dark_mode, size=15), label)
+            act.triggered.connect(lambda checked=False, url=u: QDesktopServices.openUrl(QUrl(url)))
+        menu.exec(self.btn_open_link.mapToGlobal(self.btn_open_link.rect().bottomLeft()))
+
     def _change_color(self) -> None:
         if not self._items:
             return
-        col = QColorDialog.getColor(QColor("#1A73E8"), self)
-        if not col.isValid():
+        first = self._items[0]
+        cur = str(
+            first.model.data.get("color")
+            or first.model.data.get("stroke_color")
+            or first.model.data.get("border_color")
+            or "#1A73E8"
+        )
+        hex_c = MaterialColorDialog.pick_color(
+            cur,
+            parent=self,
+            dark_mode=self._dark_mode,
+            allow_transparent=False,
+        )
+        if not hex_c:
             return
-        hex_c = col.name()
         before = [copy.deepcopy(g.model) for g in self._items]
         after = []
         for g in self._items:
@@ -437,10 +609,16 @@ class ContextSelectionBar(QFrame):
     def _change_fill(self) -> None:
         if not self._items:
             return
-        col = QColorDialog.getColor(QColor("#FEF08A"), self)
-        if not col.isValid():
+        first = self._items[0]
+        cur = str(first.model.data.get("bg_color") or first.model.data.get("fill_color") or "transparent")
+        hex_c = MaterialColorDialog.pick_color(
+            cur,
+            parent=self,
+            dark_mode=self._dark_mode,
+            allow_transparent=True,
+        )
+        if not hex_c:
             return
-        hex_c = col.name()
         before = [copy.deepcopy(g.model) for g in self._items]
         after = []
         for g in self._items:
@@ -460,7 +638,9 @@ class ContextSelectionBar(QFrame):
         after = []
         for g in self._items:
             m = copy.deepcopy(g.model)
-            if m.kind in ("sticky", "text", "callout"):
+            if m.kind in ("sticky", "text", "callout") or (
+                m.kind == "shape" and m.data.get("shape_type") in ("rect", "ellipse")
+            ):
                 m.data["font_size"] = val
             after.append(m)
         self.board_scene.push_modify_command(before, after, "Change Font Size")

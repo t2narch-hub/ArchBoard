@@ -73,6 +73,17 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "ctx.send_back": {"vi": "Xuống dưới cùng", "en": "Send to Back"},
     "ctx.duplicate": {"vi": "Nhân bản", "en": "Duplicate"},
     "ctx.delete": {"vi": "Xóa", "en": "Delete"},
+    "ctx.quick_align": {"vi": "Căn chỉnh nhanh", "en": "Quick Align"},
+    "ctx.align_left": {"vi": "Căn lề trái + Giãn đều", "en": "Align Left + Even Space"},
+    "ctx.align_center_x": {"vi": "Căn giữa dọc + Giãn đều", "en": "Vertical Centerline + Even Space"},
+    "ctx.align_right": {"vi": "Căn lề phải + Giãn đều", "en": "Align Right + Even Space"},
+    "ctx.align_top": {"vi": "Căn lề trên + Giãn đều", "en": "Align Top + Even Space"},
+    "ctx.align_center_y": {"vi": "Căn giữa ngang + Giãn đều", "en": "Horizontal Centerline + Even Space"},
+    "ctx.align_bottom": {"vi": "Căn lề dưới + Giãn đều", "en": "Align Bottom + Even Space"},
+    "ctx.arrange_mindmap": {"vi": "Sắp xếp Mindmap", "en": "Arrange Mindmap"},
+    "ctx.mindmap_lr": {"vi": "Trái → Phải (Mặc định)", "en": "Left → Right (Default)"},
+    "ctx.mindmap_tb": {"vi": "Trên → Dưới", "en": "Top → Bottom"},
+    "ctx.open_link": {"vi": "Mở liên kết", "en": "Open Link"},
 
     # Top Actions / Sync / View
     "action.undo": {"vi": "Hoàn tác (Ctrl+Z)", "en": "Undo (Ctrl+Z)"},

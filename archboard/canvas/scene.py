@@ -16,6 +16,7 @@ from archboard.canvas.items import (
     BaseBoardGraphicsItem,
     ConnectorGraphicsItem,
     PdfPageGraphicsItem,
+    cardinal_port_point_for_model,
     create_graphics_item,
 )
 from archboard.canvas.ruler import RulerGraphicsItem
@@ -300,7 +301,7 @@ class BoardScene(QGraphicsScene):
                             )
                         )
 
-                elif m.kind in ("sticky", "text", "callout", "frame"):
+                elif m.kind in ("sticky", "text", "callout", "frame", "shape"):
                     raw = str(m.data.get("title", "") if m.kind == "frame" else m.data.get("text", ""))
                     if not raw or q_fold not in raw.casefold():
                         continue
@@ -763,6 +764,367 @@ class BoardScene(QGraphicsScene):
             m.rotation = (m.rotation + 90.0) % 360.0
             after.append(m)
         self.push_modify_command(before, after, "Rotate 90°")
+
+    # ------------------------------------------------------------------
+    # Quick Align (Multi-select align + even spacing) & Mindmap Arrange
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _translate_model(model: BoardItem, dx: float, dy: float) -> None:
+        model.x += dx
+        model.y += dy
+        if model.kind == "callout":
+            tp = model.data.get("target_pt", [model.x, model.y])
+            bp = model.data.get("box_pt", [model.x + 120.0, model.y - 70.0])
+            model.data["target_pt"] = [float(tp[0]) + dx, float(tp[1]) + dy]
+            model.data["box_pt"] = [float(bp[0]) + dx, float(bp[1]) + dy]
+
+    def quick_align_selected(self, mode: str, min_gap: float = 24.0) -> bool:
+        """Align >=2 selected items along an edge/centerline and evenly space them within their span.
+
+        Supported modes:
+          - Vertical stack (align X, distribute Y evenly): 'left', 'center_x', 'right'
+          - Horizontal row (align Y, distribute X evenly): 'top', 'center_y', 'bottom'
+        """
+        valid_modes = ("left", "center_x", "right", "top", "center_y", "bottom")
+        if mode not in valid_modes:
+            return False
+
+        items = [
+            g for g in self.selected_board_items()
+            if not g.model.locked and g.model.kind != "connector"
+        ]
+        if len(items) < 2:
+            return False
+
+        bounds = {g.item_id: g.model.bounding_rect() for g in items}
+        before = [copy.deepcopy(g.model) for g in items]
+        after_map: dict[str, BoardItem] = {g.item_id: copy.deepcopy(g.model) for g in items}
+
+        if mode in ("left", "center_x", "right"):
+            min_x = min(b[0] for b in bounds.values())
+            max_x = max(b[2] for b in bounds.values())
+            center_x = (min_x + max_x) * 0.5
+
+            ordered = sorted(
+                items,
+                key=lambda g: ((bounds[g.item_id][1] + bounds[g.item_id][3]) * 0.5, bounds[g.item_id][0]),
+            )
+            top_edge = min(bounds[g.item_id][1] for g in ordered)
+            bottom_edge = max(bounds[g.item_id][3] for g in ordered)
+            total_h = sum(bounds[g.item_id][3] - bounds[g.item_id][1] for g in ordered)
+            gap = max(min_gap, ((bottom_edge - top_edge) - total_h) / max(1, len(ordered) - 1))
+
+            cur_y = top_edge
+            for g in ordered:
+                x0, y0, x1, y1 = bounds[g.item_id]
+                w = x1 - x0
+                h = y1 - y0
+                if mode == "left":
+                    target_x0 = min_x
+                elif mode == "right":
+                    target_x0 = max_x - w
+                else:
+                    target_x0 = center_x - w * 0.5
+                dx = target_x0 - x0
+                dy = cur_y - y0
+                self._translate_model(after_map[g.item_id], dx, dy)
+                cur_y += h + gap
+        else:
+            min_y = min(b[1] for b in bounds.values())
+            max_y = max(b[3] for b in bounds.values())
+            center_y = (min_y + max_y) * 0.5
+
+            ordered = sorted(
+                items,
+                key=lambda g: ((bounds[g.item_id][0] + bounds[g.item_id][2]) * 0.5, bounds[g.item_id][1]),
+            )
+            left_edge = min(bounds[g.item_id][0] for g in ordered)
+            right_edge = max(bounds[g.item_id][2] for g in ordered)
+            total_w = sum(bounds[g.item_id][2] - bounds[g.item_id][0] for g in ordered)
+            gap = max(min_gap, ((right_edge - left_edge) - total_w) / max(1, len(ordered) - 1))
+
+            cur_x = left_edge
+            for g in ordered:
+                x0, y0, x1, y1 = bounds[g.item_id]
+                w = x1 - x0
+                h = y1 - y0
+                if mode == "top":
+                    target_y0 = min_y
+                elif mode == "bottom":
+                    target_y0 = max_y - h
+                else:
+                    target_y0 = center_y - h * 0.5
+                dx = cur_x - x0
+                dy = target_y0 - y0
+                self._translate_model(after_map[g.item_id], dx, dy)
+                cur_x += w + gap
+
+        after = [after_map[g.item_id] for g in items]
+        if all(b.to_dict() == a.to_dict() for b, a in zip(before, after)):
+            return False
+        self.push_modify_command(before, after, f"Quick Align ({mode})")
+        return True
+
+    def _mindmap_selection_graph(
+        self,
+    ) -> tuple[dict[str, BaseBoardGraphicsItem], list[ConnectorGraphicsItem]]:
+        """Collect nodes & connecting mindmap arrows inside the current selection."""
+        selected = self.selected_board_items()
+        if not selected:
+            return {}, []
+
+        nodes: dict[str, BaseBoardGraphicsItem] = {}
+        for g in selected:
+            if g.model.kind != "connector" and not g.model.deleted:
+                nodes[g.item_id] = g
+        # If user also selected connectors directly, ensure their live endpoints are included
+        for g in selected:
+            if isinstance(g, ConnectorGraphicsItem) and not g.model.deleted:
+                for key in ("start_item_id", "end_item_id"):
+                    eid = str(g.model.data.get(key, ""))
+                    if eid and eid in self.graphics_items:
+                        eg = self.graphics_items[eid]
+                        if eg.model.kind != "connector" and not eg.model.deleted:
+                            nodes[eid] = eg
+
+        if len(nodes) < 2:
+            return nodes, []
+
+        connectors: list[ConnectorGraphicsItem] = []
+        for cid in self._connector_ids:
+            cg = self.graphics_items.get(cid)
+            if not isinstance(cg, ConnectorGraphicsItem) or cg.model.deleted:
+                continue
+            sid = str(cg.model.data.get("start_item_id", ""))
+            eid = str(cg.model.data.get("end_item_id", ""))
+            if sid in nodes and eid in nodes and sid != eid:
+                connectors.append(cg)
+
+        return nodes, connectors
+
+    def selected_has_mindmap_connections(self) -> bool:
+        nodes, connectors = self._mindmap_selection_graph()
+        return len(nodes) >= 2 and len(connectors) >= 1
+
+    def quick_arrange_mindmap(
+        self,
+        direction: str = "lr",
+        h_gap: float = 96.0,
+        v_gap: float = 34.0,
+    ) -> bool:
+        """Auto-arrange connected mindmap nodes into a clean aligned hierarchy (Left->Right or Top->Bottom)."""
+        if direction not in ("lr", "tb"):
+            direction = "lr"
+
+        nodes, connectors = self._mindmap_selection_graph()
+        if len(nodes) < 2 or not connectors:
+            return False
+
+        bounds = {nid: g.model.bounding_rect() for nid, g in nodes.items()}
+        sizes = {nid: (b[2] - b[0], b[3] - b[1]) for nid, b in bounds.items()}
+
+        adj: dict[str, list[str]] = {nid: [] for nid in nodes}
+        in_deg: dict[str, int] = {nid: 0 for nid in nodes}
+        for cg in connectors:
+            u = str(cg.model.data.get("start_item_id", ""))
+            v = str(cg.model.data.get("end_item_id", ""))
+            if v not in adj[u]:
+                adj[u].append(v)
+                in_deg[v] += 1
+
+        # Preserve natural spatial order of siblings
+        if direction == "lr":
+            sibling_key = lambda nid: (bounds[nid][1], bounds[nid][0])
+            root_fallback_key = lambda nid: (bounds[nid][0], bounds[nid][1])
+        else:
+            sibling_key = lambda nid: (bounds[nid][0], bounds[nid][1])
+            root_fallback_key = lambda nid: (bounds[nid][1], bounds[nid][0])
+
+        for u in adj:
+            adj[u].sort(key=sibling_key)
+
+        roots = sorted([nid for nid, deg in in_deg.items() if deg == 0], key=sibling_key)
+        if not roots:
+            roots = [min(nodes.keys(), key=root_fallback_key)]
+
+        # Build cycle-safe spanning forest with BFS/DFS levels
+        visited: set[str] = set()
+        depth: dict[str, int] = {}
+        tree_children: dict[str, list[str]] = {nid: [] for nid in nodes}
+        forest_roots: list[str] = []
+
+        def _visit_tree(root_id: str) -> None:
+            forest_roots.append(root_id)
+            visited.add(root_id)
+            depth[root_id] = 0
+            queue = [root_id]
+            while queue:
+                u = queue.pop(0)
+                for v in adj[u]:
+                    if v not in visited:
+                        visited.add(v)
+                        depth[v] = depth[u] + 1
+                        tree_children[u].append(v)
+                        queue.append(v)
+
+        for r in roots:
+            if r not in visited:
+                _visit_tree(r)
+        # Any leftover nodes in disconnected cycles
+        for rem in sorted(nodes.keys(), key=root_fallback_key):
+            if rem not in visited:
+                _visit_tree(rem)
+
+        max_depth = max(depth.values()) if depth else 0
+        new_pos: dict[str, tuple[float, float]] = {}
+
+        if direction == "lr":
+            # Left -> Right: exact left-edge alignment per depth column, uniform vertical spacing
+            anchor_x = min(b[0] for b in bounds.values())
+            anchor_y = min(b[1] for b in bounds.values())
+
+            col_w: dict[int, float] = {d: 0.0 for d in range(max_depth + 1)}
+            for nid, d in depth.items():
+                col_w[d] = max(col_w[d], sizes[nid][0])
+
+            col_x: dict[int, float] = {0: anchor_x}
+            for d in range(1, max_depth + 1):
+                col_x[d] = col_x[d - 1] + col_w[d - 1] + h_gap
+
+            sub_h: dict[str, float] = {}
+
+            def _calc_sub_h(u: str) -> float:
+                ch = tree_children[u]
+                if not ch:
+                    sub_h[u] = sizes[u][1]
+                    return sub_h[u]
+                total = sum(_calc_sub_h(c) for c in ch) + v_gap * (len(ch) - 1)
+                sub_h[u] = max(sizes[u][1], total)
+                return sub_h[u]
+
+            def _place_lr(u: str, y_start: float) -> None:
+                ch = tree_children[u]
+                w, h = sizes[u]
+                x = col_x[depth[u]]
+                if not ch:
+                    y = y_start + (sub_h[u] - h) * 0.5
+                    new_pos[u] = (x, y)
+                    return
+                children_total = sum(sub_h[c] for c in ch) + v_gap * (len(ch) - 1)
+                cy = y_start + max(0.0, (sub_h[u] - children_total) * 0.5)
+                for c in ch:
+                    _place_lr(c, cy)
+                    cy += sub_h[c] + v_gap
+                first_top = new_pos[ch[0]][1]
+                last_bot = new_pos[ch[-1]][1] + sizes[ch[-1]][1]
+                y = (first_top + last_bot) * 0.5 - h * 0.5
+                new_pos[u] = (x, y)
+
+            cur_y = anchor_y
+            tree_gap = v_gap * 1.6
+            for r in forest_roots:
+                _calc_sub_h(r)
+                _place_lr(r, cur_y)
+                cur_y += sub_h[r] + tree_gap
+        else:
+            # Top -> Bottom: exact top-edge alignment per depth row, uniform horizontal spacing
+            anchor_x = min(b[0] for b in bounds.values())
+            anchor_y = min(b[1] for b in bounds.values())
+            tier_gap = max(68.0, h_gap * 0.8)
+            sib_gap = max(28.0, v_gap * 1.15)
+
+            row_h: dict[int, float] = {d: 0.0 for d in range(max_depth + 1)}
+            for nid, d in depth.items():
+                row_h[d] = max(row_h[d], sizes[nid][1])
+
+            row_y: dict[int, float] = {0: anchor_y}
+            for d in range(1, max_depth + 1):
+                row_y[d] = row_y[d - 1] + row_h[d - 1] + tier_gap
+
+            sub_w: dict[str, float] = {}
+
+            def _calc_sub_w(u: str) -> float:
+                ch = tree_children[u]
+                if not ch:
+                    sub_w[u] = sizes[u][0]
+                    return sub_w[u]
+                total = sum(_calc_sub_w(c) for c in ch) + sib_gap * (len(ch) - 1)
+                sub_w[u] = max(sizes[u][0], total)
+                return sub_w[u]
+
+            def _place_tb(u: str, x_start: float) -> None:
+                ch = tree_children[u]
+                w, h = sizes[u]
+                y = row_y[depth[u]]
+                if not ch:
+                    x = x_start + (sub_w[u] - w) * 0.5
+                    new_pos[u] = (x, y)
+                    return
+                children_total = sum(sub_w[c] for c in ch) + sib_gap * (len(ch) - 1)
+                cx = x_start + max(0.0, (sub_w[u] - children_total) * 0.5)
+                for c in ch:
+                    _place_tb(c, cx)
+                    cx += sub_w[c] + sib_gap
+                first_l = new_pos[ch[0]][0]
+                last_r = new_pos[ch[-1]][0] + sizes[ch[-1]][0]
+                x = (first_l + last_r) * 0.5 - w * 0.5
+                new_pos[u] = (x, y)
+
+            cur_x = anchor_x
+            tree_gap = sib_gap * 1.6
+            for r in forest_roots:
+                _calc_sub_w(r)
+                _place_tb(r, cur_x)
+                cur_x += sub_w[r] + tree_gap
+
+        before: list[BoardItem] = []
+        after: list[BoardItem] = []
+        updated_models: dict[str, BoardItem] = {}
+
+        for nid, g in nodes.items():
+            if g.model.locked:
+                updated_models[nid] = copy.deepcopy(g.model)
+                continue
+            b_orig = bounds[nid]
+            nx, ny = new_pos[nid]
+            dx = nx - b_orig[0]
+            dy = ny - b_orig[1]
+            m_after = copy.deepcopy(g.model)
+            self._translate_model(m_after, dx, dy)
+            updated_models[nid] = m_after
+            before.append(copy.deepcopy(g.model))
+            after.append(m_after)
+
+        # Update participating connectors' cardinal ports & Bezier curve mode
+        for cg in connectors:
+            if cg.model.locked:
+                continue
+            u = str(cg.model.data.get("start_item_id", ""))
+            v = str(cg.model.data.get("end_item_id", ""))
+            cm = copy.deepcopy(cg.model)
+            cm.data["curved"] = True
+            forward = depth.get(v, 0) >= depth.get(u, 0)
+            if direction == "lr":
+                s_port = "right" if forward else "left"
+                e_port = "left" if forward else "right"
+            else:
+                s_port = "bottom" if forward else "top"
+                e_port = "top" if forward else "bottom"
+            cm.data["start_port"] = s_port
+            cm.data["end_port"] = e_port
+            sp = cardinal_port_point_for_model(updated_models[u], s_port)
+            ep = cardinal_port_point_for_model(updated_models[v], e_port)
+            cm.data["start_pt"] = [sp.x(), sp.y()]
+            cm.data["end_pt"] = [ep.x(), ep.y()]
+            before.append(copy.deepcopy(cg.model))
+            after.append(cm)
+
+        if not before or all(b.to_dict() == a.to_dict() for b, a in zip(before, after)):
+            return False
+
+        self.push_modify_command(before, after, "Arrange Mindmap")
+        return True
 
     def render_thumbnail(self, dest_path: Path, width: int = 420, height: int = 260) -> Path:
         """Render a clean preview thumbnail for Home cards and Drive sync."""

@@ -324,6 +324,42 @@ def _draw_item_to_pdf_page(
             if stype == "arrow":
                 _draw_pdf_arrowhead(shape, p1, p2, scol, max(8.0, sw * 4.0), opacity)
         shape.commit()
+
+        # Render adaptive centered text inside rect / ellipse shapes
+        txt = str(d.get("text", "")).strip()
+        if txt and stype in ("rect", "ellipse"):
+            from archboard.canvas.items import compute_smart_adaptive_font_size, shape_text_inner_rect
+
+            inner_local = shape_text_inner_rect(QRectF(0.0, 0.0, item.width, item.height), stype)
+            ref_w = max(1.0, float(d.get("text_ref_w", item.width)))
+            ref_h = max(1.0, float(d.get("text_ref_h", item.height)))
+            scale_hint = math.sqrt((item.width / ref_w) * (item.height / ref_h))
+            fs_px = compute_smart_adaptive_font_size(
+                txt,
+                int(d.get("font_size", 14)),
+                inner_local,
+                scale_hint=scale_hint,
+            )
+            tbox = rect_to_pt(
+                item.x + inner_local.x(),
+                item.y + inner_local.y(),
+                inner_local.width(),
+                inner_local.height(),
+            )
+            custom_tc = d.get("text_color")
+            if custom_tc:
+                tcol = _hex_to_rgb01(str(custom_tc))
+            elif fhex and fhex != "transparent" and QColor(fhex).lightness() < 120:
+                tcol = (0.97, 0.98, 0.99)
+            else:
+                tcol = (0.06, 0.09, 0.16)
+            page.insert_textbox(
+                tbox,
+                txt,
+                fontsize=max(6.5, fs_px * px_to_pt),
+                color=tcol,
+                align=fitz.TEXT_ALIGN_CENTER,
+            )
         return
 
     if kind == "revcloud":
@@ -367,10 +403,27 @@ def _draw_item_to_pdf_page(
         col = _hex_to_rgb01(d.get("stroke_color", "#2563EB"))
         sw = max(0.5, float(d.get("stroke_width", 2.5)) * px_to_pt)
         shape = page.new_shape()
-        shape.draw_line(p1, p2)
+        is_curved = bool(d.get("curved", False) or d.get("start_port") or d.get("end_port"))
+        tail_ref = p1
+        if is_curved:
+            from PySide6.QtCore import QPointF
+            from archboard.canvas.items import build_mindmap_bezier_path
+
+            _, c1_s, c2_s = build_mindmap_bezier_path(
+                QPointF(sp[0], sp[1]),
+                QPointF(ep[0], ep[1]),
+                str(d.get("start_port", "")),
+                str(d.get("end_port", "")),
+            )
+            c1, c2 = to_pt(c1_s.x(), c1_s.y()), to_pt(c2_s.x(), c2_s.y())
+            shape.draw_bezier(p1, c1, c2, p2)
+            if math.hypot(p2.x - c2.x, p2.y - c2.y) > 1e-2:
+                tail_ref = c2
+        else:
+            shape.draw_line(p1, p2)
         shape.finish(color=col, width=sw, stroke_opacity=opacity)
         if d.get("arrow_end", True):
-            _draw_pdf_arrowhead(shape, p1, p2, col, max(8.0, sw * 4.2), opacity)
+            _draw_pdf_arrowhead(shape, tail_ref, p2, col, max(8.0, sw * 4.2), opacity)
         shape.commit()
         return
 
