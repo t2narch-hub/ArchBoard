@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QDialog,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QInputDialog,
@@ -19,6 +21,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QRadioButton,
     QTabWidget,
@@ -29,6 +32,12 @@ from PySide6.QtWidgets import (
 
 from archboard.config import AppSettings
 from archboard.core.models import BoardDocument
+from archboard.core.updater import (
+    AppUpdateController,
+    ReleaseInfo,
+    current_version_label,
+    is_frozen_exe,
+)
 from archboard.i18n import tr
 from archboard.sync.drive_client import DriveClient, DriveEntry
 from archboard.sync.oauth import GoogleOAuthManager, OAuthConfigurationError
@@ -225,15 +234,22 @@ class ConflictResolutionDialog(QDialog):
 class SettingsDialog(QDialog):
     """Material Design 3 Settings dialog with Segmented Pill Tabs, MaterialSwitch, MaterialDropdown, and MaterialStepper."""
 
-    def __init__(self, settings: AppSettings, oauth: GoogleOAuthManager, parent=None) -> None:
+    def __init__(
+        self,
+        settings: AppSettings,
+        oauth: GoogleOAuthManager,
+        parent=None,
+        check_updates_callback=None,
+    ) -> None:
         super().__init__(parent)
         self.settings = settings
         self.oauth = oauth
+        self._check_updates_callback = check_updates_callback
         self._dark = settings.theme == "dark"
         self.setWindowTitle(tr("settings.title"))
-        self.resize(620, 490)
+        self.resize(620, 560)
 
-        from PySide6.QtWidgets import QFrame, QStackedWidget
+        from PySide6.QtWidgets import QStackedWidget
         from archboard.ui.material_widgets import MaterialSwitch
 
         layout = QVBoxLayout(self)
@@ -313,6 +329,28 @@ class SettingsDialog(QDialog):
         self.drive_root_edit.setMinimumWidth(260)
         self.drive_root_edit.setFixedHeight(40)
         form.addRow(tr("settings.drive_root"), self.drive_root_edit)
+
+        self.auto_update_cb = MaterialSwitch(checked=settings.auto_check_updates, dark_mode=self._dark)
+        form.addRow(tr("settings.auto_update"), self.auto_update_cb)
+
+        ver_row = QHBoxLayout()
+        ver_row.setSpacing(12)
+        muted_col = "#A6B0BF" if self._dark else "#555E6D"
+        self.version_lbl = QLabel(f"ArchBoard {current_version_label()}")
+        self.version_lbl.setStyleSheet(
+            f"color: {muted_col}; font-size: 13px; font-weight: 600; background: transparent;"
+        )
+        ver_row.addWidget(self.version_lbl)
+        ver_row.addStretch()
+        self.btn_check_updates = QPushButton(tr("settings.check_updates"))
+        self.btn_check_updates.setObjectName("SecondaryBtn")
+        self.btn_check_updates.setFixedHeight(34)
+        self.btn_check_updates.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_check_updates.setEnabled(self._check_updates_callback is not None)
+        if self._check_updates_callback is not None:
+            self.btn_check_updates.clicked.connect(self._on_check_updates_clicked)
+        ver_row.addWidget(self.btn_check_updates)
+        form.addRow(tr("settings.version_label"), ver_row)
 
         self.stack.addWidget(gen_card)
 
@@ -496,6 +534,10 @@ class SettingsDialog(QDialog):
         except (OAuthConfigurationError, Exception) as exc:
             QMessageBox.warning(self, tr("common.error"), str(exc))
 
+    def _on_check_updates_clicked(self) -> None:
+        if self._check_updates_callback is not None:
+            self._check_updates_callback()
+
     def _save_and_accept(self) -> None:
         old_scope = self.settings.drive_scope_mode
         new_scope = str(self.scope_combo.currentData() or "drive_file")
@@ -505,6 +547,7 @@ class SettingsDialog(QDialog):
         self.settings.auto_sync_enabled = self.autosync_cb.isChecked()
         self.settings.auto_sync_debounce_sec = self.debounce_stepper.value()
         self.settings.default_drive_root_name = self.drive_root_edit.text().strip() or "ArchBoard"
+        self.settings.auto_check_updates = self.auto_update_cb.isChecked()
         self.settings.drive_scope_mode = new_scope
         self.settings.save()
         if old_scope != new_scope:
@@ -916,4 +959,386 @@ class NewBoardDialog(QDialog):
 
     def chosen_drive_folder_name(self) -> str:
         return self._chosen_folder_name
+
+
+def _format_bytes(size: int) -> str:
+    if size <= 0:
+        return "—"
+    mb = size / (1024.0 * 1024.0)
+    if mb >= 1.0:
+        return f"{mb:.1f} MB"
+    kb = size / 1024.0
+    return f"{kb:.0f} KB"
+
+
+class UpdateDialog(QDialog):
+    """Material Design 3 dialog to inspect release notes, stream-download, verify SHA-256, and self-update."""
+
+    def __init__(
+        self,
+        release: ReleaseInfo,
+        updater: AppUpdateController,
+        on_apply_callback=None,
+        dark_mode: bool = False,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.release = release
+        self.updater = updater
+        self._on_apply_callback = on_apply_callback
+        self._dark = dark_mode
+        self._downloading = False
+        self._signals_connected = False
+
+        self.setWindowTitle(tr("update.title"))
+        self.setModal(True)
+        self.setFixedWidth(520)
+
+        bg = "#252932" if dark_mode else "#ECEFF4"
+        card_bg = "#2D333E" if dark_mode else "#F6F8FB"
+        border = "#3F4756" if dark_mode else "#C5CFDE"
+        fg = "#E8ECF2" if dark_mode else "#1F242D"
+        muted = "#98A4B8" if dark_mode else "#5B6576"
+        accent = "#8AB4F8" if dark_mode else "#1A73E8"
+        badge_bg = "#1E3A5F" if dark_mode else "#D3E3FD"
+        safe_bg = "#1F362B" if dark_mode else "#E6F4EA"
+        safe_bd = "#2E5B45" if dark_mode else "#B7DFC3"
+        safe_fg = "#8BD8A4" if dark_mode else "#137333"
+        err_bg = "#432224" if dark_mode else "#FCE8E6"
+        err_fg = "#F28B82" if dark_mode else "#C5221F"
+        track_bg = "#3A414F" if dark_mode else "#DAE2EE"
+
+        self.setStyleSheet(f"""
+            QDialog {{
+                background-color: {bg};
+                color: {fg};
+            }}
+            QLabel#UpdateTitle {{
+                color: {fg};
+                font-size: 17px;
+                font-weight: 700;
+                background: transparent;
+            }}
+            QLabel#UpdateSubtitle {{
+                color: {muted};
+                font-size: 12px;
+                background: transparent;
+            }}
+            QFrame#UpdateInfoCard {{
+                background-color: {card_bg};
+                border: 1px solid {border};
+                border-radius: 14px;
+            }}
+            QLabel#MetaKey {{
+                color: {muted};
+                font-size: 12px;
+                font-weight: 500;
+                background: transparent;
+            }}
+            QLabel#MetaVal {{
+                color: {fg};
+                font-size: 13px;
+                font-weight: 600;
+                background: transparent;
+            }}
+            QLabel#MetaNewVal {{
+                color: {accent};
+                font-size: 13px;
+                font-weight: 700;
+                background: transparent;
+            }}
+            QTextEdit#ReleaseNotes {{
+                background-color: {card_bg};
+                color: {fg};
+                border: 1px solid {border};
+                border-radius: 12px;
+                padding: 8px 10px;
+                font-size: 12.5px;
+            }}
+            QFrame#SafeStrip {{
+                background-color: {safe_bg};
+                border: 1px solid {safe_bd};
+                border-radius: 10px;
+            }}
+            QLabel#SafeLabel {{
+                color: {safe_fg};
+                font-size: 12px;
+                font-weight: 500;
+                background: transparent;
+            }}
+            QLabel#ProgressLabel {{
+                color: {fg};
+                font-size: 12px;
+                font-weight: 600;
+                background: transparent;
+            }}
+            QLabel#ErrorBanner {{
+                background-color: {err_bg};
+                color: {err_fg};
+                border-radius: 10px;
+                padding: 8px 12px;
+                font-size: 12px;
+                font-weight: 500;
+            }}
+            QProgressBar#UpdateProgress {{
+                background-color: {track_bg};
+                border: none;
+                border-radius: 5px;
+                min-height: 10px;
+                max-height: 10px;
+            }}
+            QProgressBar#UpdateProgress::chunk {{
+                background-color: {accent};
+                border-radius: 5px;
+            }}
+        """)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 20, 22, 20)
+        root.setSpacing(14)
+
+        # Header with circular tonal icon badge
+        hdr_row = QHBoxLayout()
+        hdr_row.setSpacing(12)
+        badge = QLabel()
+        badge.setFixedSize(44, 44)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        badge.setStyleSheet(
+            f"background-color: {badge_bg}; border-radius: 22px;"
+        )
+        badge.setPixmap(
+            make_tool_icon("update", dark_mode=dark_mode, size=24, color_override=accent).pixmap(24, 24)
+        )
+        hdr_row.addWidget(badge)
+
+        hdr_txt = QVBoxLayout()
+        hdr_txt.setContentsMargins(0, 0, 0, 0)
+        hdr_txt.setSpacing(2)
+        lbl_title = QLabel(tr("update.title"))
+        lbl_title.setObjectName("UpdateTitle")
+        lbl_sub = QLabel(tr("update.subtitle"))
+        lbl_sub.setObjectName("UpdateSubtitle")
+        hdr_txt.addWidget(lbl_title)
+        hdr_txt.addWidget(lbl_sub)
+        hdr_row.addLayout(hdr_txt, 1)
+        root.addLayout(hdr_row)
+
+        # Version & Size info card
+        info_card = QFrame()
+        info_card.setObjectName("UpdateInfoCard")
+        grid = QFormLayout(info_card)
+        grid.setContentsMargins(16, 12, 16, 12)
+        grid.setVerticalSpacing(6)
+        grid.setHorizontalSpacing(14)
+
+        k_cur = QLabel(tr("update.current"))
+        k_cur.setObjectName("MetaKey")
+        v_cur = QLabel(current_version_label())
+        v_cur.setObjectName("MetaVal")
+        grid.addRow(k_cur, v_cur)
+
+        k_new = QLabel(tr("update.latest"))
+        k_new.setObjectName("MetaKey")
+        v_new = QLabel(release.display_label)
+        v_new.setObjectName("MetaNewVal")
+        grid.addRow(k_new, v_new)
+
+        if release.size_bytes > 0:
+            k_sz = QLabel(tr("update.size"))
+            k_sz.setObjectName("MetaKey")
+            v_sz = QLabel(_format_bytes(release.size_bytes))
+            v_sz.setObjectName("MetaVal")
+            grid.addRow(k_sz, v_sz)
+
+        root.addWidget(info_card)
+
+        # Release notes
+        notes_hdr = QLabel(tr("update.notes_title"))
+        notes_hdr.setObjectName("MetaKey")
+        root.addWidget(notes_hdr)
+
+        self.notes_box = QTextEdit()
+        self.notes_box.setObjectName("ReleaseNotes")
+        self.notes_box.setReadOnly(True)
+        self.notes_box.setFixedHeight(92)
+        self.notes_box.setPlainText(
+            release.notes or f"ArchBoard {release.display_label} — stability and feature improvements."
+        )
+        root.addWidget(self.notes_box)
+
+        # Data safety assurance strip
+        safe_strip = QFrame()
+        safe_strip.setObjectName("SafeStrip")
+        s_lay = QHBoxLayout(safe_strip)
+        s_lay.setContentsMargins(12, 8, 12, 8)
+        s_lbl = QLabel(f"✓  {tr('update.data_safe')}")
+        s_lbl.setObjectName("SafeLabel")
+        s_lbl.setWordWrap(True)
+        s_lay.addWidget(s_lbl)
+        root.addWidget(safe_strip)
+
+        # Dev-mode note if running from Python source rather than frozen .exe
+        if not is_frozen_exe():
+            dev_lbl = QLabel(tr("update.dev_mode_note"))
+            dev_lbl.setObjectName("UpdateSubtitle")
+            dev_lbl.setWordWrap(True)
+            root.addWidget(dev_lbl)
+
+        # Progress area (revealed once download starts)
+        self.progress_wrap = QWidget()
+        p_lay = QVBoxLayout(self.progress_wrap)
+        p_lay.setContentsMargins(0, 2, 0, 2)
+        p_lay.setSpacing(6)
+        self.progress_lbl = QLabel("")
+        self.progress_lbl.setObjectName("ProgressLabel")
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setObjectName("UpdateProgress")
+        self.progress_bar.setRange(0, 1000)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setTextVisible(False)
+        p_lay.addWidget(self.progress_lbl)
+        p_lay.addWidget(self.progress_bar)
+        self.progress_wrap.setVisible(False)
+        root.addWidget(self.progress_wrap)
+
+        # Error banner (hidden unless download or SHA-256 verification fails)
+        self.error_lbl = QLabel("")
+        self.error_lbl.setObjectName("ErrorBanner")
+        self.error_lbl.setWordWrap(True)
+        self.error_lbl.setVisible(False)
+        root.addWidget(self.error_lbl)
+
+        # Footer action buttons
+        footer = QHBoxLayout()
+        footer.setSpacing(10)
+
+        self.btn_github = QPushButton(tr("update.btn_open_release"))
+        self.btn_github.setObjectName("SecondaryBtn")
+        self.btn_github.setFixedHeight(38)
+        self.btn_github.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_github.clicked.connect(self._open_release_page)
+        footer.addWidget(self.btn_github)
+
+        footer.addStretch()
+
+        self.btn_later = QPushButton(tr("update.btn_later"))
+        self.btn_later.setObjectName("SecondaryBtn")
+        self.btn_later.setFixedHeight(38)
+        self.btn_later.setMinimumWidth(86)
+        self.btn_later.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_later.clicked.connect(self._on_later_or_cancel)
+        footer.addWidget(self.btn_later)
+
+        self.btn_install = QPushButton(tr("update.btn_install").replace("&", "&&"))
+        self.btn_install.setObjectName("PrimaryBtn")
+        self.btn_install.setFixedHeight(38)
+        self.btn_install.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_install.clicked.connect(self._on_install_clicked)
+        footer.addWidget(self.btn_install)
+        root.addLayout(footer)
+
+        self._connect_updater_signals()
+
+    def _connect_updater_signals(self) -> None:
+        if self._signals_connected:
+            return
+        self.updater.download_progress.connect(self._on_download_progress)
+        self.updater.download_ready.connect(self._on_download_ready)
+        self.updater.download_failed.connect(self._on_download_failed)
+        self._signals_connected = True
+
+    def _disconnect_updater_signals(self) -> None:
+        if not self._signals_connected:
+            return
+        for sig, slot in (
+            (self.updater.download_progress, self._on_download_progress),
+            (self.updater.download_ready, self._on_download_ready),
+            (self.updater.download_failed, self._on_download_failed),
+        ):
+            try:
+                sig.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        self._signals_connected = False
+
+    def _open_release_page(self) -> None:
+        QDesktopServices.openUrl(QUrl(self.release.release_page_url))
+
+    def _on_install_clicked(self) -> None:
+        if not is_frozen_exe():
+            self._open_release_page()
+            return
+        self.start_download()
+
+    def start_download(self, dest_dir: Path | None = None) -> None:
+        self._downloading = True
+        self.error_lbl.setVisible(False)
+        self.progress_wrap.setVisible(True)
+        self.progress_bar.setRange(0, 1000)
+        self.progress_bar.setValue(0)
+        self.progress_lbl.setText(
+            tr("update.downloading", pct=0, rec="0 KB", tot=_format_bytes(self.release.size_bytes))
+        )
+        self.btn_install.setEnabled(False)
+        self.btn_later.setText(tr("update.btn_cancel"))
+        self.adjustSize()
+        self.updater.download_update_async(self.release, dest_dir=dest_dir)
+
+    def _on_later_or_cancel(self) -> None:
+        if self._downloading:
+            self.updater.cancel_download()
+            self._downloading = False
+            self.btn_install.setEnabled(True)
+            self.btn_later.setText(tr("update.btn_later"))
+            self.progress_wrap.setVisible(False)
+            self.adjustSize()
+            return
+        self.reject()
+
+    def _on_download_progress(self, received: int, total: int) -> None:
+        if not self._downloading:
+            return
+        if total > 0:
+            ratio = min(1.0, max(0.0, received / float(total)))
+            pct = int(round(ratio * 100))
+            self.progress_bar.setValue(int(round(ratio * 1000)))
+            if received >= total:
+                self.progress_lbl.setText(tr("update.verifying"))
+            else:
+                self.progress_lbl.setText(
+                    tr("update.downloading", pct=pct, rec=_format_bytes(received), tot=_format_bytes(total))
+                )
+        else:
+            self.progress_bar.setRange(0, 0)
+            self.progress_lbl.setText(
+                tr("update.downloading", pct=0, rec=_format_bytes(received), tot="...")
+            )
+
+    def _on_download_ready(self, staged_path: str, _info: object) -> None:
+        self._downloading = False
+        self.progress_bar.setRange(0, 1000)
+        self.progress_bar.setValue(1000)
+        self.progress_lbl.setText(tr("update.restarting"))
+        self.btn_later.setEnabled(False)
+        if self._on_apply_callback is not None:
+            self._on_apply_callback(staged_path)
+        self.accept()
+
+    def _on_download_failed(self, error_msg: str) -> None:
+        self._downloading = False
+        self.btn_install.setEnabled(True)
+        self.btn_later.setText(tr("update.btn_later"))
+        self.progress_wrap.setVisible(False)
+        if "cancelled" not in error_msg.lower():
+            self.error_lbl.setText(error_msg)
+            self.error_lbl.setVisible(True)
+        self.adjustSize()
+
+    def done(self, result: int) -> None:
+        if self._downloading:
+            self.updater.cancel_download()
+            self._downloading = False
+        self._disconnect_updater_signals()
+        super().done(result)
+
 

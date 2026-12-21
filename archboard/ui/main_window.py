@@ -6,7 +6,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -32,12 +32,19 @@ from archboard.core.package_io import (
     save_sync_meta,
     unpack_wboard,
 )
+from archboard.core.updater import (
+    AppUpdateController,
+    ReleaseInfo,
+    cleanup_old_update_artifacts,
+    current_exe_path,
+    launch_windows_self_update,
+)
 from archboard.i18n import set_language, tr
 from archboard.sync.drive_client import DriveClient
 from archboard.sync.oauth import GoogleOAuthManager, OAuthConfigurationError
 from archboard.themes import get_stylesheet
 from archboard.ui.board_tab import BoardTab
-from archboard.ui.dialogs import NewBoardDialog, SettingsDialog
+from archboard.ui.dialogs import NewBoardDialog, SettingsDialog, UpdateDialog
 from archboard.ui.home_tab import HomeTab
 from archboard.ui.material_widgets import MaterialTabStrip
 
@@ -210,6 +217,7 @@ class MainWindow(QMainWindow):
         self.tabs.tab_strip.tab_close_requested.connect(self._close_tab)
         self.tabs.tab_strip.tab_double_clicked.connect(self._on_tab_double_clicked)
         self.tabs.tab_strip.new_tab_clicked.connect(self.create_new_board_dialog)
+        self.tabs.tab_strip.update_clicked.connect(self.open_update_dialog)
         self.tabs.tab_strip.theme_toggle_clicked.connect(self.toggle_theme)
         self.tabs.tab_strip.settings_clicked.connect(self.open_settings)
         self.tabs.tab_strip.btn_plus.setToolTip(tr("tab.new_board"))
@@ -230,9 +238,20 @@ class MainWindow(QMainWindow):
 
         self.tabs.add_page(self.home_tab, tr("tab.home"), icon_name="home", closable=False)
 
+        # In-app online Auto-Updater (checks GitHub Release latest/version.json silently)
+        cleanup_old_update_artifacts()
+        self._manual_update_check = False
+        self.updater = AppUpdateController(parent=self)
+        self.updater.update_available.connect(self._on_update_available)
+        self.updater.up_to_date.connect(self._on_up_to_date)
+        self.updater.check_failed.connect(self._on_update_check_failed)
+
         self._setup_shortcuts()
         self._apply_theme()
         self._try_silent_drive_restore()
+
+        if self.settings.auto_check_updates:
+            QTimer.singleShot(2500, lambda: self.updater.check_async(manual=False))
 
     def _setup_shortcuts(self) -> None:
         def _bind(seq: str, fn) -> None:
@@ -664,11 +683,81 @@ class MainWindow(QMainWindow):
         self.home_tab.refresh_view()
 
     # ------------------------------------------------------------------
+    # In-App Online Auto-Updater
+    # ------------------------------------------------------------------
+
+    def check_for_updates_manual(self) -> None:
+        self._manual_update_check = True
+        self.updater.check_async(manual=True)
+
+    def _on_update_available(self, info: object) -> None:
+        if not isinstance(info, ReleaseInfo):
+            return
+        self.tabs.tab_strip.set_update_available(
+            True,
+            label=tr("update.pill", version=f"v{info.version}"),
+            tooltip=tr("update.pill_tooltip"),
+        )
+        if self._manual_update_check:
+            self._manual_update_check = False
+            self.open_update_dialog(info)
+
+    def _on_up_to_date(self, cur_label: str) -> None:
+        self._manual_update_check = False
+        QMessageBox.information(
+            self,
+            tr("update.up_to_date_title"),
+            tr("update.up_to_date_msg", version=cur_label),
+        )
+
+    def _on_update_check_failed(self, err: str) -> None:
+        self._manual_update_check = False
+        QMessageBox.warning(
+            self,
+            tr("common.error"),
+            tr("update.check_failed_msg", error=err),
+        )
+
+    def open_update_dialog(self, info: ReleaseInfo | None = None) -> None:
+        release = info if isinstance(info, ReleaseInfo) else self.updater.latest_release
+        if release is None:
+            self.check_for_updates_manual()
+            return
+        dlg = UpdateDialog(
+            release=release,
+            updater=self.updater,
+            on_apply_callback=self.apply_staged_update,
+            dark_mode=(self.settings.theme == "dark"),
+            parent=self,
+        )
+        dlg.exec()
+
+    def apply_staged_update(self, staged_exe_path: str) -> None:
+        """Flush all open boards & settings, launch Windows EXE swapper, and quit cleanly."""
+        for i in range(1, self.tabs.count()):
+            w = self.tabs.widget(i)
+            if isinstance(w, BoardTab):
+                w.cleanup_before_close()
+        self.settings.save()
+        exe = current_exe_path()
+        if exe is not None and sys.platform == "win32":
+            launch_windows_self_update(exe, Path(staged_exe_path))
+            self.updater.shutdown()
+            app = QApplication.instance()
+            if app is not None:
+                app.quit()
+
+    # ------------------------------------------------------------------
     # Settings, Theme, Language & Shutdown
     # ------------------------------------------------------------------
 
     def open_settings(self) -> None:
-        dlg = SettingsDialog(self.settings, self.oauth, self)
+        dlg = SettingsDialog(
+            self.settings,
+            self.oauth,
+            self,
+            check_updates_callback=self.check_for_updates_manual,
+        )
         if dlg.exec() == SettingsDialog.DialogCode.Accepted:
             set_language(self.settings.language)
             self._apply_theme()
@@ -717,6 +806,12 @@ class MainWindow(QMainWindow):
         self.tabs.setTabText(0, tr("tab.home"))
         self.tabs.tab_strip.btn_plus.setToolTip(tr("tab.new_board"))
         self.tabs.tab_strip.btn_settings.setToolTip(tr("home.settings"))
+        if self.updater.latest_release is not None and self.tabs.tab_strip.btn_update.isVisible():
+            self.tabs.tab_strip.set_update_available(
+                True,
+                label=tr("update.pill", version=f"v{self.updater.latest_release.version}"),
+                tooltip=tr("update.pill_tooltip"),
+            )
         self.home_tab.retranslate()
         dark = self.settings.theme == "dark"
         for i in range(1, self.tabs.count()):
@@ -725,6 +820,7 @@ class MainWindow(QMainWindow):
                 w.apply_theme_and_language(dark)
 
     def closeEvent(self, event) -> None:
+        self.updater.shutdown()
         for i in range(1, self.tabs.count()):
             w = self.tabs.widget(i)
             if isinstance(w, BoardTab):

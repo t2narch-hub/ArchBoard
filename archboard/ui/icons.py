@@ -307,6 +307,10 @@ def make_tool_icon(name: str, dark_mode: bool = False, size: int = 24, color_ove
         path.quadTo(18.5, 19.5, 18.5, 18.0)
         path.lineTo(18.5, 13.0)
         p.drawPath(path)
+    elif name == "update":
+        p.drawEllipse(QPointF(12.0, 12.0), 8.6, 8.6)
+        p.drawLine(QPointF(12.0, 7.2), QPointF(12.0, 15.8))
+        p.drawPolyline(QPolygonF([QPointF(8.6, 12.6), QPointF(12.0, 16.0), QPointF(15.4, 12.6)]))
     else:
         p.drawEllipse(QPointF(12, 12), 6, 6)
 

@@ -568,6 +568,7 @@ class MaterialTabStrip(QFrame):
     tab_close_requested = Signal(int)
     tab_double_clicked = Signal(int)
     new_tab_clicked = Signal()
+    update_clicked = Signal()
     theme_toggle_clicked = Signal()
     settings_clicked = Signal()
 
@@ -593,6 +594,16 @@ class MaterialTabStrip(QFrame):
 
         self._lay.addStretch(1)
 
+        # Non-intrusive Material 3 tonal pill shown only when a newer GitHub Release exists
+        self.btn_update = QPushButton("Update")
+        self.btn_update.setObjectName("UpdatePillBtn")
+        self.btn_update.setFixedHeight(28)
+        self.btn_update.setIconSize(QSize(15, 15))
+        self.btn_update.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_update.setVisible(False)
+        self.btn_update.clicked.connect(self.update_clicked.emit)
+        self._lay.addWidget(self.btn_update, 0, Qt.AlignmentFlag.AlignVCenter)
+
         # Quick Light/Dark Mode toggle button right beside Settings
         self.btn_theme = QToolButton()
         self.btn_theme.setFixedSize(34, 34)
@@ -610,6 +621,13 @@ class MaterialTabStrip(QFrame):
         self._lay.addWidget(self.btn_settings, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.refresh_theme(dark_mode)
+
+    def set_update_available(self, visible: bool, label: str = "", tooltip: str = "") -> None:
+        if label:
+            self.btn_update.setText(label)
+        if tooltip:
+            self.btn_update.setToolTip(tooltip)
+        self.btn_update.setVisible(visible)
 
     def add_tab(self, title: str, icon_name: str, closable: bool = True, tooltip: str = "") -> int:
         chip = _MaterialTabChip(title, icon_name, closable=closable, dark_mode=self._dark_mode, parent=self)
@@ -704,6 +722,17 @@ class MaterialTabStrip(QFrame):
         self.btn_plus.setStyleSheet(btn_qss)
         self.btn_theme.setStyleSheet(btn_qss)
         self.btn_settings.setStyleSheet(btn_qss)
+        upd_bg = "#1E3A5F" if dark_mode else "#D3E3FD"
+        upd_hover = "#274B7A" if dark_mode else "#BDD6FC"
+        upd_fg = "#A8C7FA" if dark_mode else "#0B57D0"
+        upd_bd = "#3B6BA5" if dark_mode else "#9CC0FA"
+        self.btn_update.setStyleSheet(
+            f"QPushButton#UpdatePillBtn {{ background-color: {upd_bg}; color: {upd_fg}; "
+            f"border: 1px solid {upd_bd}; border-radius: 14px; padding: 0 11px 0 9px; "
+            f"font-size: 12px; font-weight: 600; }}"
+            f"QPushButton#UpdatePillBtn:hover {{ background-color: {upd_hover}; }}"
+        )
+        self.btn_update.setIcon(make_tool_icon("update", dark_mode=dark_mode, size=15, color_override=upd_fg))
         self.btn_plus.setIcon(make_tool_icon("plus", dark_mode=dark_mode, size=18, color_override=fg))
         theme_icon = "sun" if dark_mode else "moon"
         theme_col = "#FCD34D" if dark_mode else muted
