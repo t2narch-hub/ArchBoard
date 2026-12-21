@@ -143,6 +143,7 @@ class InfiniteCanvasView(QGraphicsView):
         self._qc_gitem: ConnectorGraphicsItem | None = None
         self._qc_target_item: BaseBoardGraphicsItem | None = None
         self._qc_target_port: str = ""
+        self._qc_hover_item: BaseBoardGraphicsItem | None = None
 
         # Restore saved viewport center/zoom
         vp = scene.document.viewport
@@ -340,6 +341,7 @@ class InfiniteCanvasView(QGraphicsView):
             return
 
         if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            self.cancel_active_interactions()
             self.board_scene.delete_selected()
             event.accept()
             return
@@ -460,6 +462,14 @@ class InfiniteCanvasView(QGraphicsView):
             event.accept()
             return
 
+        if event.button() == Qt.MouseButton.LeftButton and self.current_tool == "select":
+            scene_pt = self.mapToScene(event.position().toPoint())
+            hit_item, hit_port = self._find_selected_connect_dot(scene_pt)
+            if hit_item is not None and hit_port:
+                self.begin_quick_connect(hit_item, hit_port)
+                event.accept()
+                return
+
         if event.button() == Qt.MouseButton.LeftButton and self.current_tool != "select":
             scene_pt = self.mapToScene(event.position().toPoint())
             # Allow moving the ruler even while Pen tool is active
@@ -544,6 +554,12 @@ class InfiniteCanvasView(QGraphicsView):
             self._update_drag_item(scene_pt, shift=shift)
             event.accept()
             return
+
+        if self.current_tool == "select" and event.buttons() == Qt.MouseButton.NoButton:
+            scene_pt = self.mapToScene(event.position().toPoint())
+            if self._update_connect_dot_hover(scene_pt):
+                event.accept()
+                return
 
         super().mouseMoveEvent(event)
 
@@ -1176,6 +1192,104 @@ class InfiniteCanvasView(QGraphicsView):
     # Mindmap Quick-Connect Drag (4 Cardinal Ports: Top/Left/Bottom/Right)
     # ------------------------------------------------------------------
 
+    def cancel_active_interactions(self) -> None:
+        """Safely tear down any in-progress inline edit, quick-connect drag, or hover ref."""
+        if self._inline_editor is not None:
+            self.commit_inline_shape_edit(cancel=True)
+        if self._qc_hover_item is not None:
+            try:
+                self._qc_hover_item._hovered_connect_port = None
+                self._qc_hover_item.update()
+            except RuntimeError:
+                pass
+            self._qc_hover_item = None
+        if self._qc_active:
+            if self._qc_source is not None:
+                try:
+                    self._qc_source.set_highlight_connect_port(None)
+                except RuntimeError:
+                    pass
+            if self._qc_target_item is not None:
+                try:
+                    self._qc_target_item.set_highlight_connect_port(None)
+                except RuntimeError:
+                    pass
+            if self._qc_gitem is not None:
+                try:
+                    self.board_scene.removeItem(self._qc_gitem)
+                except RuntimeError:
+                    pass
+            self._qc_active = False
+            self._qc_source = None
+            self._qc_start_port = ""
+            self._qc_model = None
+            self._qc_gitem = None
+            self._qc_target_item = None
+            self._qc_target_port = ""
+
+    def _find_selected_connect_dot(
+        self, scene_pt: QPointF
+    ) -> tuple[BaseBoardGraphicsItem | None, str]:
+        """Top-priority zoom-invariant hit-test for the 4 outer blue connect dots on selected items.
+
+        Runs at the view level BEFORE QGraphicsScene dispatch so existing connectors passing
+        over a port can never steal hover or click events from the blue connect dot.
+        """
+        zoom = max(0.2, self.current_zoom())
+        # Always at least 15 screen pixels (and >= 11 scene px) of forgiving click area
+        hit_r = max(11.0, 15.0 / zoom)
+        best_item: BaseBoardGraphicsItem | None = None
+        best_port: str = ""
+        best_dist = hit_r + 1.0
+
+        for gitem in self.board_scene.selected_board_items():
+            if gitem.model.locked or gitem._crop_mode or not gitem.supports_quick_connect():
+                continue
+            local_pt = gitem.mapFromScene(scene_pt)
+            for port, drect in gitem.connect_dot_rects().items():
+                c = drect.center()
+                d = math.hypot(local_pt.x() - c.x(), local_pt.y() - c.y())
+                if d <= hit_r and d < best_dist:
+                    best_dist = d
+                    best_item = gitem
+                    best_port = port
+        return best_item, best_port
+
+    def _update_connect_dot_hover(self, scene_pt: QPointF) -> bool:
+        """Update hover halo & cursor when pointer is over a selected item's connect dot."""
+        hit_item, hit_port = self._find_selected_connect_dot(scene_pt)
+
+        prev = self._qc_hover_item
+        if prev is not None and prev is not hit_item:
+            try:
+                if prev._hovered_connect_port is not None:
+                    prev._hovered_connect_port = None
+                    prev.update()
+            except RuntimeError:
+                pass
+            self._qc_hover_item = None
+
+        if hit_item is not None and hit_port:
+            self._qc_hover_item = hit_item
+            if hit_item._hovered_connect_port != hit_port:
+                hit_item._hovered_connect_port = hit_port
+                hit_item.update()
+            self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+            self.viewport().setToolTip("Drag to add mindmap connection")
+            return True
+
+        if prev is not None:
+            try:
+                if prev._hovered_connect_port is not None:
+                    prev._hovered_connect_port = None
+                    prev.update()
+            except RuntimeError:
+                pass
+            self._qc_hover_item = None
+            self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+            self.viewport().setToolTip("")
+        return False
+
     def begin_quick_connect(self, source_item: BaseBoardGraphicsItem, start_port: str) -> None:
         """Start dragging a live cubic Bezier mindmap connector from a cardinal port."""
         if self._inline_editor is not None:
@@ -1184,13 +1298,15 @@ class InfiniteCanvasView(QGraphicsView):
             return
 
         start_pt = cardinal_port_point_for_model(source_item.model, start_port)
+        # Keep mindmap connectors just behind shapes (still above frames) so handles & connect dots stay on top
+        conn_z = min(source_item.model.z_index, self.board_scene.document.min_z_index(include_frames=False)) - 0.05
         model = BoardItem(
             kind="connector",
             x=start_pt.x(),
             y=start_pt.y(),
             width=10.0,
             height=10.0,
-            z_index=self.board_scene.document.next_z_index(),
+            z_index=conn_z,
             data={
                 "start_item_id": source_item.item_id,
                 "start_port": start_port,

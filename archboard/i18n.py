@@ -8,8 +8,19 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     # App & Tabs
     "app.title": {"vi": "ArchBoard — Bảng Phác Thảo & Pin-Up Kiến Trúc", "en": "ArchBoard — Architectural Whiteboard & Pin-Up"},
     "tab.home": {"vi": "Trang chủ", "en": "Home"},
-    "tab.new_board": {"vi": "Bảng mới", "en": "New Board"},
+    "tab.new_board": {"vi": "Tạo Board mới", "en": "New Board"},
     "tab.untitled": {"vi": "Bảng chưa đặt tên", "en": "Untitled Board"},
+    "new_board.title": {"vi": "Tạo Board mới", "en": "Create New Board"},
+    "new_board.name_label": {"vi": "Tên Board", "en": "Board Name"},
+    "new_board.storage_label": {"vi": "Vị trí lưu trữ", "en": "Storage Location"},
+    "new_board.local_title": {"vi": "Local Board", "en": "Local Board"},
+    "new_board.local_desc": {"vi": "Lưu trực tiếp trên máy tính", "en": "Saved locally on this PC"},
+    "new_board.drive_title": {"vi": "Google Drive", "en": "Google Drive"},
+    "new_board.drive_desc": {"vi": "Tự động đồng bộ 2 chiều lên Drive", "en": "2-way auto-sync to Drive"},
+    "new_board.drive_signin_desc": {"vi": "Đăng nhập Google Drive để đồng bộ", "en": "Sign in to Google Drive to sync"},
+    "new_board.folder_label": {"vi": "Thư mục Drive:", "en": "Drive Folder:"},
+    "new_board.choose_folder": {"vi": "Chọn thư mục...", "en": "Choose Folder..."},
+    "new_board.create_btn": {"vi": "Tạo Board", "en": "Create Board"},
 
     # Home Dashboard
     "home.welcome": {"vi": "Không gian làm việc ArchBoard", "en": "ArchBoard Workspace"},

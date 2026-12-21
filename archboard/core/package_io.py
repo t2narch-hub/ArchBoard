@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import threading
+import time
+import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +22,32 @@ BOARD_JSON_NAME = "board.json"
 BASE_BOARD_JSON_NAME = ".base_board.json"
 META_JSON_NAME = ".sync_meta.json"
 THUMBNAIL_NAME = "thumbnail.png"
+
+_IO_LOCK = threading.RLock()
+
+
+def _atomic_write_text(dest: Path, text: str) -> None:
+    """Thread-safe atomic text write resilient to transient Windows file-replace locks."""
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with _IO_LOCK:
+        tmp = dest.parent / f".{dest.name}.{uuid.uuid4().hex[:8]}.tmp"
+        try:
+            tmp.write_text(text, encoding="utf-8")
+            for attempt in range(4):
+                try:
+                    tmp.replace(dest)
+                    return
+                except PermissionError:
+                    if attempt == 3:
+                        raise
+                    time.sleep(0.03 * (attempt + 1))
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
 
 
 def sanitize_filename(name: str, fallback: str = "Untitled_Board") -> str:
@@ -56,10 +85,8 @@ def save_board_package(board_dir: Path, doc: BoardDocument) -> Path:
     board_dir.mkdir(parents=True, exist_ok=True)
     (board_dir / "assets").mkdir(parents=True, exist_ok=True)
     json_path = board_dir / BOARD_JSON_NAME
-    tmp = board_dir / f"{BOARD_JSON_NAME}.tmp"
     payload = json.dumps(doc.to_dict(), indent=2, ensure_ascii=False)
-    tmp.write_text(payload, encoding="utf-8")
-    tmp.replace(json_path)
+    _atomic_write_text(json_path, payload)
     return json_path
 
 
@@ -81,9 +108,7 @@ def load_board_package(board_dir: Path) -> BoardDocument:
 
 def save_base_snapshot(board_dir: Path, doc: BoardDocument) -> None:
     p = Path(board_dir) / BASE_BOARD_JSON_NAME
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(doc.to_dict(), ensure_ascii=False), encoding="utf-8")
-    tmp.replace(p)
+    _atomic_write_text(p, json.dumps(doc.to_dict(), ensure_ascii=False))
 
 
 def load_base_snapshot(board_dir: Path) -> BoardDocument | None:
@@ -98,9 +123,7 @@ def load_base_snapshot(board_dir: Path) -> BoardDocument | None:
 
 def save_sync_meta(board_dir: Path, meta: dict) -> None:
     p = Path(board_dir) / META_JSON_NAME
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(p)
+    _atomic_write_text(p, json.dumps(meta, indent=2, ensure_ascii=False))
 
 
 def load_sync_meta(board_dir: Path) -> dict:

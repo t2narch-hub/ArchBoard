@@ -986,18 +986,25 @@ class BaseBoardGraphicsItem(QGraphicsObject):
                 for port, drect in self.connect_dot_rects().items():
                     is_hi = port in (self._hovered_connect_port, self._highlight_connect_port)
                     center = drect.center()
-                    rad = CONNECT_DOT_RADIUS + (1.5 if is_hi else 0.0)
+                    rad = CONNECT_DOT_RADIUS + (2.0 if is_hi else 0.5)
                     if is_hi:
                         painter.setBrush(Qt.BrushStyle.NoBrush)
-                        halo = QPen(QColor(56, 189, 248, 140), 2.6)
+                        halo = QPen(QColor(56, 189, 248, 165), 2.8)
                         halo.setCosmetic(True)
                         painter.setPen(halo)
                         painter.drawEllipse(center, rad + 4.5, rad + 4.5)
-                    painter.setBrush(QBrush(QColor("#38BDF8" if is_hi else "#1A73E8")))
+                    painter.setBrush(QBrush(QColor("#0EA5E9" if is_hi else "#1A73E8")))
                     dpen = QPen(QColor("#FFFFFF"), 1.8)
                     dpen.setCosmetic(True)
                     painter.setPen(dpen)
                     painter.drawEllipse(center, rad, rad)
+                    if is_hi:
+                        plus_pen = QPen(QColor("#FFFFFF"), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+                        plus_pen.setCosmetic(True)
+                        painter.setPen(plus_pen)
+                        arm = rad * 0.48
+                        painter.drawLine(QPointF(center.x() - arm, center.y()), QPointF(center.x() + arm, center.y()))
+                        painter.drawLine(QPointF(center.x(), center.y() - arm), QPointF(center.x(), center.y() + arm))
         elif show_target_port:
             # Show snap target indicator on unselected destination shape during Quick Connect drag
             dots = self.connect_dot_rects()

@@ -127,6 +127,10 @@ class PdfLodCache(QObject):
         self._cache: OrderedDict[tuple[str, int, int], QPixmap] = OrderedDict()
         self._inflight: set[tuple[str, int, int]] = set()
         self._pool = QThreadPool.globalInstance()
+        self._signals = _RenderSignals(self)
+        from PySide6.QtCore import Qt
+
+        self._signals.finished.connect(self._on_rendered, Qt.ConnectionType.QueuedConnection)
 
     @classmethod
     def quantize_dpi(cls, desired_dpi: float) -> int:
@@ -147,11 +151,7 @@ class PdfLodCache(QObject):
         # Request async render for exact bucket if not already queued
         if exact_key not in self._inflight and pdf_path.is_file():
             self._inflight.add(exact_key)
-            sig = _RenderSignals()
-            sig.finished.connect(self._on_rendered)
-            task = _PdfRenderTask(pdf_path, asset_hash, page_index, bucket, sig)
-            # Keep signal object alive via task reference
-            task._sig_ref = sig  # type: ignore[attr-defined]
+            task = _PdfRenderTask(pdf_path, asset_hash, page_index, bucket, self._signals)
             self._pool.start(task)
 
         # Return closest cached LOD while waiting, or fast synchronous 72 DPI bootstrap

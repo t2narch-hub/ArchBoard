@@ -75,6 +75,8 @@ class BoardScene(QGraphicsScene):
         self._align_guides: list[tuple[str, float, float, float, str]] = []
         self._find_matches: list[FindMatch] = []
         self._active_find_index: int = -1
+        self._suppress_selection_signal: bool = False
+        self._deleted_trash: list[BaseBoardGraphicsItem] = []
 
         self.ruler = RulerGraphicsItem()
         self.ruler.setVisible(False)
@@ -401,31 +403,56 @@ class BoardScene(QGraphicsScene):
 
         painter.restore()
 
+    def begin_batch_mutation(self) -> None:
+        self._suppress_selection_signal = True
+
+    def end_batch_mutation(self) -> None:
+        self._suppress_selection_signal = False
+        self._emit_selection_changed()
+
     def _emit_selection_changed(self) -> None:
+        if self._suppress_selection_signal:
+            return
         self.selection_changed_custom.emit(self.selected_board_items())
 
     def selected_board_items(self) -> list[BaseBoardGraphicsItem]:
-        return [it for it in self.selectedItems() if isinstance(it, BaseBoardGraphicsItem)]
+        try:
+            import shiboken6
+
+            is_valid = shiboken6.isValid
+        except Exception:
+            is_valid = lambda _obj: True
+        out: list[BaseBoardGraphicsItem] = []
+        for it in self.selectedItems():
+            if isinstance(it, BaseBoardGraphicsItem) and is_valid(it):
+                out.append(it)
+        return out
 
     def rebuild_from_document(self) -> None:
         """Clear and reconstruct all QGraphicsItems from `self.document`."""
-        for gitem in list(self.graphics_items.values()):
-            self.removeItem(gitem)
-        self.graphics_items.clear()
-        self._connector_ids.clear()
+        self.begin_batch_mutation()
+        try:
+            for gitem in list(self.graphics_items.values()):
+                gitem.setSelected(False)
+                self.removeItem(gitem)
+                gitem.deleteLater()
+            self.graphics_items.clear()
+            self._connector_ids.clear()
 
-        for model in self.document.active_items():
-            gitem = create_graphics_item(model, self)
-            self.graphics_items[model.id] = gitem
-            if isinstance(gitem, ConnectorGraphicsItem):
-                self._connector_ids.add(model.id)
-            self.addItem(gitem)
+            for model in self.document.active_items():
+                gitem = create_graphics_item(model, self)
+                self.graphics_items[model.id] = gitem
+                if isinstance(gitem, ConnectorGraphicsItem):
+                    self._connector_ids.add(model.id)
+                self.addItem(gitem)
 
-        # Ensure connectors align to loaded anchor items
-        for cid in self._connector_ids:
-            gitem = self.graphics_items.get(cid)
-            if isinstance(gitem, ConnectorGraphicsItem):
-                gitem.update_endpoints_from_anchors()
+            # Ensure connectors align to loaded anchor items
+            for cid in self._connector_ids:
+                gitem = self.graphics_items.get(cid)
+                if isinstance(gitem, ConnectorGraphicsItem):
+                    gitem.update_endpoints_from_anchors()
+        finally:
+            self.end_batch_mutation()
 
         self.frames_changed.emit()
 
@@ -456,12 +483,18 @@ class BoardScene(QGraphicsScene):
         return gitem
 
     def apply_item_delete(self, item_id: str) -> None:
-        """Low-level tombstone deletion called by QUndoCommand."""
+        """Low-level tombstone deletion called by QUndoCommand (deferred C++ destruction)."""
         model = self.document.mark_deleted(item_id)
         self._connector_ids.discard(item_id)
         gitem = self.graphics_items.pop(item_id, None)
         if gitem is not None:
-            self.removeItem(gitem)
+            try:
+                gitem.setSelected(False)
+                if gitem.scene() is self:
+                    self.removeItem(gitem)
+                gitem.deleteLater()
+            except RuntimeError:
+                pass
         if model and model.kind == "frame":
             self.frames_changed.emit()
 
@@ -647,6 +680,9 @@ class BoardScene(QGraphicsScene):
     # ------------------------------------------------------------------
 
     def delete_selected(self) -> None:
+        for v in self.views():
+            if hasattr(v, "cancel_active_interactions"):
+                v.cancel_active_interactions()
         ids = [it.item_id for it in self.selected_board_items() if not it.model.locked]
         if ids:
             self.push_delete_command(ids, "Delete Selection")

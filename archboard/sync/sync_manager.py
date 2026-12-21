@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Qt, Signal
 
 from archboard.config import get_machine_name
 from archboard.core.asset_store import AssetStore
@@ -66,9 +66,12 @@ class _SyncPushTask(QRunnable):
                 remote_doc, r_fid, r_mod = self.client.get_remote_board_json(self.board_folder_id)
                 if remote_doc is not None:
                     base_doc = load_base_snapshot(self.board_dir)
-                    self.signals.conflict.emit(
-                        self.local_doc, remote_doc, base_doc, r_fid or "", r_mod or ""
-                    )
+                    try:
+                        self.signals.conflict.emit(
+                            self.local_doc, remote_doc, base_doc, r_fid or "", r_mod or ""
+                        )
+                    except RuntimeError:
+                        pass
                     return
 
             # 2. Upload any new SHA-256 assets first so remote references never dangle
@@ -107,9 +110,15 @@ class _SyncPushTask(QRunnable):
                     "last_modified_time": new_mod,
                 },
             )
-            self.signals.synced.emit(fid, new_mod)
+            try:
+                self.signals.synced.emit(fid, new_mod)
+            except RuntimeError:
+                pass
         except Exception as exc:
-            self.signals.error.emit(str(exc))
+            try:
+                self.signals.error.emit(str(exc))
+            except RuntimeError:
+                pass
 
 
 class BoardSyncController(QObject):
@@ -138,12 +147,20 @@ class BoardSyncController(QObject):
         self.auto_sync = auto_sync
         self._is_syncing = False
         self._dirty_pending = False
+        self._closed = False
 
         meta = load_sync_meta(self.board_dir)
         self.remote_file_id: str = meta.get("board_file_id", "")
         self.last_modified_time: str = meta.get("last_modified_time", "")
         if not self.drive_folder_id and meta.get("drive_folder_id"):
             self.drive_folder_id = meta["drive_folder_id"]
+
+        # Single GUI-thread-owned signal relay (never destroyed on worker threads!)
+        self._signals = _SyncWorkerSignals(self)
+        self._signals.synced.connect(self._on_synced, Qt.ConnectionType.QueuedConnection)
+        self._signals.conflict.connect(self._on_conflict, Qt.ConnectionType.QueuedConnection)
+        self._signals.error.connect(self._on_error, Qt.ConnectionType.QueuedConnection)
+        self._signals.lock_detected.connect(self._on_lock_detected, Qt.ConnectionType.QueuedConnection)
 
         self._pool = QThreadPool.globalInstance()
         self._local_dirty = False
@@ -156,6 +173,16 @@ class BoardSyncController(QObject):
         self._debounce.setSingleShot(True)
         self._debounce.setInterval(max(1, debounce_seconds) * 1000)
         self._debounce.timeout.connect(self.sync_now)
+
+    def shutdown(self) -> None:
+        """Stop timers and ignore any late worker completions during tab close."""
+        self._closed = True
+        self._debounce.stop()
+        self._local_save_timer.stop()
+
+    def _on_lock_detected(self, lock: dict) -> None:
+        if not self._closed:
+            self.lock_warning.emit(lock)
 
     @property
     def is_drive_backed(self) -> bool:
@@ -182,12 +209,11 @@ class BoardSyncController(QObject):
         )
 
     def check_soft_lock_async(self) -> None:
-        if not self.is_drive_backed or self.drive_client is None:
+        if self._closed or not self.is_drive_backed or self.drive_client is None:
             return
         client = self.drive_client
         fid = self.drive_folder_id
-        sig = _SyncWorkerSignals()
-        sig.lock_detected.connect(self.lock_warning.emit)
+        sig = self._signals
 
         class _LockTask(QRunnable):
             def run(self_inner) -> None:
@@ -196,15 +222,16 @@ class BoardSyncController(QObject):
                     my_machine = get_machine_name()
                     lock = client.read_lock(fid)
                     if lock and (lock.get("user_email") != me or lock.get("machine_name") != my_machine):
-                        sig.lock_detected.emit(lock)
+                        try:
+                            sig.lock_detected.emit(lock)
+                        except RuntimeError:
+                            pass
                     else:
                         client.write_lock(fid, me, my_machine)
                 except Exception:
                     pass
 
-        task = _LockTask()
-        task._sig_ref = sig  # type: ignore[attr-defined]
-        self._pool.start(task)
+        self._pool.start(_LockTask())
 
     def release_soft_lock(self) -> None:
         if not self.is_drive_backed or self.drive_client is None:
@@ -221,13 +248,18 @@ class BoardSyncController(QObject):
         if not force and not self._local_dirty:
             return
         self._local_dirty = False
-        doc = self._doc_provider()
-        save_board_package(self.board_dir, doc)
-        if not self.is_drive_backed:
-            self.status_changed.emit("saved_local", "")
+        try:
+            doc = self._doc_provider()
+            save_board_package(self.board_dir, doc)
+            if not self.is_drive_backed and not self._closed:
+                self.status_changed.emit("saved_local", "")
+        except Exception:
+            pass
 
     def mark_dirty(self) -> None:
         """Schedule debounced local save (400ms, zero UI stutter) and background Drive sync."""
+        if self._closed:
+            return
         self._local_dirty = True
         self._local_save_timer.start()
         if not self.is_drive_backed:
@@ -239,6 +271,8 @@ class BoardSyncController(QObject):
 
     def sync_now(self, force_overwrite: bool = False) -> None:
         """Persist local copy and trigger background sync to Google Drive."""
+        if self._closed:
+            return
         self._debounce.stop()
         self._local_save_timer.stop()
         self._local_dirty = False
@@ -256,11 +290,6 @@ class BoardSyncController(QObject):
         self._dirty_pending = False
         self.status_changed.emit("syncing", "")
 
-        sig = _SyncWorkerSignals()
-        sig.synced.connect(self._on_synced)
-        sig.conflict.connect(self._on_conflict)
-        sig.error.connect(self._on_error)
-
         task = _SyncPushTask(
             client=self.drive_client,
             board_folder_id=self.drive_folder_id,
@@ -269,13 +298,14 @@ class BoardSyncController(QObject):
             last_known_mod_time=self.last_modified_time,
             remote_file_id=self.remote_file_id,
             force_overwrite=force_overwrite,
-            signals=sig,
+            signals=self._signals,
         )
-        task._sig_ref = sig  # type: ignore[attr-defined]
         self._pool.start(task)
 
     def _on_synced(self, fid: str, new_mod: str) -> None:
         self._is_syncing = False
+        if self._closed:
+            return
         self.remote_file_id = fid
         self.last_modified_time = new_mod
         self.status_changed.emit("synced", "")
@@ -291,12 +321,16 @@ class BoardSyncController(QObject):
         remote_mod: str,
     ) -> None:
         self._is_syncing = False
+        if self._closed:
+            return
         self.remote_file_id = remote_fid
         self.status_changed.emit("conflict", "")
         self.conflict_detected.emit(local_doc, remote_doc, base_doc, remote_fid, remote_mod)
 
     def _on_error(self, message: str) -> None:
         self._is_syncing = False
+        if self._closed:
+            return
         self.status_changed.emit("offline", message)
 
     # ------------------------------------------------------------------

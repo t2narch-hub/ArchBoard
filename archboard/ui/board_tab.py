@@ -690,6 +690,7 @@ class BoardTab(QWidget):
                 QMessageBox.warning(self, tr("common.error"), str(exc))
 
     def cleanup_before_close(self) -> None:
+        self.view.cancel_active_interactions()
         try:
             self.scene.render_thumbnail(self.board_dir / THUMBNAIL_NAME)
         except Exception:
@@ -698,6 +699,7 @@ class BoardTab(QWidget):
         if self.sync.is_drive_backed:
             self.sync.sync_now()
             self.sync.release_soft_lock()
+        self.sync.shutdown()
 
     def apply_theme_and_language(self, dark_mode: bool) -> None:
         self._dark_mode = dark_mode

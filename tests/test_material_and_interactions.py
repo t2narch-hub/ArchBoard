@@ -481,3 +481,114 @@ def test_hyperlink_detection_context_bar_and_vector_pdf_export(qapp, tmp_path: P
         assert "github.com" in txt
 
 
+def test_quick_connect_dot_wins_over_existing_connectors_at_high_zoom(qapp, tmp_path: Path):
+    from archboard.canvas.view import InfiniteCanvasView
+
+    board_dir, doc = create_board_package(tmp_path, "Connect Dot Priority")
+    scene = BoardScene(doc, board_dir)
+    view = InfiniteCanvasView(scene)
+    view.resize(1000, 700)
+
+    n1 = BoardItem(id="n1", kind="shape", x=100.0, y=200.0, width=180.0, height=76.0, z_index=1.0, data={"shape_type": "rect", "text": "CPR project"})
+    n2 = BoardItem(id="n2", kind="shape", x=420.0, y=80.0, width=160.0, height=64.0, z_index=1.0, data={"shape_type": "rect", "text": "Branch A"})
+    n3 = BoardItem(id="n3", kind="shape", x=420.0, y=240.0, width=160.0, height=64.0, z_index=1.0, data={"shape_type": "rect", "text": "Branch B"})
+    # Intentionally give existing connectors HIGHER z_index so they overlap the right blue dot directly
+    c1 = BoardItem(id="c1", kind="connector", z_index=50.0, data={"start_item_id": "n1", "start_port": "right", "end_item_id": "n2", "end_port": "left", "curved": True})
+    c2 = BoardItem(id="c2", kind="connector", z_index=51.0, data={"start_item_id": "n1", "start_port": "right", "end_item_id": "n3", "end_port": "left", "curved": True})
+    scene.push_add_command([n1, n2, n3, c1, c2], "Setup Overlapped Port")
+
+    g1 = scene.graphics_items["n1"]
+    g1.setSelected(True)
+    view.set_zoom(4.65)  # 465% zoom just like user's screenshot
+
+    right_dot_scene = g1.mapToScene(g1.connect_dot_rects()["right"].center())
+    hit_item, hit_port = view._find_selected_connect_dot(right_dot_scene)
+    assert hit_item is g1 and hit_port == "right"
+    assert view._update_connect_dot_hover(right_dot_scene) is True
+    assert g1._hovered_connect_port == "right"
+
+    # New mindmap connectors are created below nodes so handles & blue dots remain visually on top
+    view.begin_quick_connect(g1, "right")
+    assert view._qc_model is not None and view._qc_model.z_index < g1.model.z_index
+    view.cancel_active_interactions()
+
+
+def test_mindmap_select_all_delete_undo_stress_with_sync(qapp, tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "appdata"))
+    settings = AppSettings.load()
+    win = MainWindow(settings)
+    win.resize(1200, 760)
+    board_dir, _ = create_board_package(tmp_path / "boards", "Stress Delete")
+    win.open_local_board(board_dir)
+    tab = win.tabs.widget(1)
+
+    nodes = [
+        BoardItem(
+            id=f"node_{i}",
+            kind="shape",
+            x=(i % 4) * 240.0,
+            y=(i // 4) * 140.0,
+            width=160.0,
+            height=68.0,
+            data={"shape_type": "rect", "text": f"Node {i} https://example.com/{i}"},
+        )
+        for i in range(15)
+    ]
+    conns = [
+        BoardItem(
+            id=f"conn_{i}",
+            kind="connector",
+            data={"start_item_id": f"node_{i // 3}", "start_port": "right", "end_item_id": f"node_{i + 1}", "end_port": "left", "curved": True},
+        )
+        for i in range(14)
+    ]
+    tab.scene.push_add_command(nodes + conns, "Build Large Mindmap")
+
+    # Select EVERYTHING (15 nodes + 14 connectors = 29 items), trigger local save + Delete + Undo + Redo rapidly
+    for g in list(tab.scene.graphics_items.values()):
+        g.setSelected(True)
+    qapp.processEvents()
+    assert len(tab.scene.selected_board_items()) == 29
+
+    tab.sync.flush_local_save(force=True)
+    tab.scene.delete_selected()
+    qapp.processEvents()
+    assert len(tab.scene.graphics_items) == 0
+    assert tab.context_bar.isVisible() is False
+
+    # Undo restores all 29 items cleanly; Redo deletes all 29 again without crashing
+    tab.scene.undo_stack.undo()
+    qapp.processEvents()
+    assert len(tab.scene.graphics_items) == 29
+
+    tab.scene.undo_stack.redo()
+    qapp.processEvents()
+    assert len(tab.scene.graphics_items) == 0
+    win.close()
+
+
+def test_new_board_dialog_local_and_drive_options(qapp):
+    from archboard.ui.dialogs import NewBoardDialog
+
+    # Offline (no Drive client) -> defaults to Local Board, Drive option still selectable
+    dlg_offline = NewBoardDialog(drive_client=None, default_drive_root="ArchBoard", dark_mode=False)
+    assert dlg_offline.is_drive_selected() is False
+    assert dlg_offline.folder_bar.isHidden() is True
+    dlg_offline.btn_drive.setChecked(True)
+    assert dlg_offline.is_drive_selected() is True
+    assert dlg_offline.folder_bar.isHidden() is False
+    assert dlg_offline.btn_choose_folder.isHidden() is True
+
+    # Connected (mock Drive client) -> defaults to Google Drive Board inside ArchBoard/ with Choose Folder button
+    dlg_online = NewBoardDialog(drive_client=object(), default_drive_root="ArchBoard", dark_mode=True)
+    assert dlg_online.is_drive_selected() is True
+    assert dlg_online.folder_bar.isHidden() is False
+    assert dlg_online.btn_choose_folder.isHidden() is False
+    dlg_online.name_edit.setText("Site Masterplan")
+    assert dlg_online.board_name() == "Site Masterplan"
+    dlg_online.btn_local.setChecked(True)
+    assert dlg_online.is_drive_selected() is False
+    assert dlg_online.folder_bar.isHidden() is True
+
+
+

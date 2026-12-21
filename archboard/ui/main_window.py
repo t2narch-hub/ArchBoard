@@ -37,7 +37,7 @@ from archboard.sync.drive_client import DriveClient
 from archboard.sync.oauth import GoogleOAuthManager, OAuthConfigurationError
 from archboard.themes import get_stylesheet
 from archboard.ui.board_tab import BoardTab
-from archboard.ui.dialogs import SettingsDialog
+from archboard.ui.dialogs import NewBoardDialog, SettingsDialog
 from archboard.ui.home_tab import HomeTab
 from archboard.ui.material_widgets import MaterialTabStrip
 
@@ -209,7 +209,7 @@ class MainWindow(QMainWindow):
         self.tabs = MaterialTabContainer(dark_mode=dark, parent=self)
         self.tabs.tab_strip.tab_close_requested.connect(self._close_tab)
         self.tabs.tab_strip.tab_double_clicked.connect(self._on_tab_double_clicked)
-        self.tabs.tab_strip.new_tab_clicked.connect(self.create_new_local_board)
+        self.tabs.tab_strip.new_tab_clicked.connect(self.create_new_board_dialog)
         self.tabs.tab_strip.theme_toggle_clicked.connect(self.toggle_theme)
         self.tabs.tab_strip.settings_clicked.connect(self.open_settings)
         self.tabs.tab_strip.btn_plus.setToolTip(tr("tab.new_board"))
@@ -239,7 +239,7 @@ class MainWindow(QMainWindow):
             sc = QShortcut(QKeySequence(seq), self)
             sc.activated.connect(fn)
 
-        _bind("Ctrl+N", self.create_new_local_board)
+        _bind("Ctrl+N", self.create_new_board_dialog)
         _bind("Ctrl+O", self.pick_and_open_local_board)
         _bind("Ctrl+S", self._active_save_sync)
         _bind("Ctrl+E", self._active_export)
@@ -385,6 +385,41 @@ class MainWindow(QMainWindow):
     # Creating, Opening, and Deleting Boards
     # ------------------------------------------------------------------
 
+    def create_new_board_dialog(self) -> None:
+        """Open Material NewBoardDialog letting the user choose Local Board or Google Drive Board."""
+        dlg = NewBoardDialog(
+            drive_client=self.drive_client,
+            default_drive_root=self.settings.default_drive_root_name,
+            dark_mode=(self.settings.theme == "dark"),
+            parent=self,
+        )
+        if dlg.exec() != NewBoardDialog.DialogCode.Accepted:
+            return
+        name = dlg.board_name()
+        if not dlg.is_drive_selected():
+            folder, doc = create_board_package(
+                self.settings.local_boards_dir, name, background=self.settings.default_canvas_bg
+            )
+            self._open_board_tab(doc, folder, source="local")
+            return
+
+        if not self.drive_client:
+            self.connect_google_drive()
+            if not self.drive_client:
+                return
+
+        parent_id = dlg.chosen_drive_folder_id()
+        parent_name = dlg.chosen_drive_folder_name()
+        if not parent_id:
+            try:
+                root_entry = self.drive_client.ensure_default_root_folder(self.settings.default_drive_root_name)
+                parent_id = root_entry.file_id
+                parent_name = root_entry.name
+            except Exception as exc:
+                QMessageBox.warning(self, tr("common.error"), str(exc))
+                return
+        self._create_drive_board_with_name(name, parent_id, parent_name)
+
     def create_new_local_board(self) -> None:
         name, ok = QInputDialog.getText(self, tr("home.new_local"), "Board Name:", text=tr("tab.untitled"))
         if not ok or not name.strip():
@@ -407,10 +442,17 @@ class MainWindow(QMainWindow):
         )
         if not ok or not name.strip():
             return
+        self._create_drive_board_with_name(name.strip(), parent_folder_id, parent_folder_name)
+
+    def _create_drive_board_with_name(
+        self, board_name: str, parent_folder_id: str, parent_folder_name: str
+    ) -> None:
+        if not self.drive_client:
+            return
         try:
-            board_folder = self.drive_client.create_board_folder(name.strip(), parent_id=parent_folder_id)
+            board_folder = self.drive_client.create_board_folder(board_name, parent_id=parent_folder_id)
             local_cache = self.settings.cache_dir / board_folder.file_id
-            doc = BoardDocument(name=name.strip(), background=self.settings.default_canvas_bg)
+            doc = BoardDocument(name=board_name, background=self.settings.default_canvas_bg)
             save_board_package(local_cache, doc)
             fid, mod_time = self.drive_client.upload_board_json(board_folder.file_id, doc)
             save_base_snapshot(local_cache, doc)

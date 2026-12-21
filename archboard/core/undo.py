@@ -20,16 +20,24 @@ class AddItemsCommand(QUndoCommand):
         self.items = [copy.deepcopy(it) for it in items]
 
     def redo(self) -> None:
-        for it in self.items:
-            restored = copy.deepcopy(it)
-            restored.deleted = False
-            restored.touch()
-            self.scene.apply_item_upsert(restored)
+        self.scene.begin_batch_mutation()
+        try:
+            for it in self.items:
+                restored = copy.deepcopy(it)
+                restored.deleted = False
+                restored.touch()
+                self.scene.apply_item_upsert(restored)
+        finally:
+            self.scene.end_batch_mutation()
         self.scene.notify_document_mutated()
 
     def undo(self) -> None:
-        for it in self.items:
-            self.scene.apply_item_delete(it.id)
+        self.scene.begin_batch_mutation()
+        try:
+            for it in self.items:
+                self.scene.apply_item_delete(it.id)
+        finally:
+            self.scene.end_batch_mutation()
         self.scene.notify_document_mutated()
 
 
@@ -44,16 +52,24 @@ class DeleteItemsCommand(QUndoCommand):
                 self.snapshots.append(copy.deepcopy(model))
 
     def redo(self) -> None:
-        for snap in self.snapshots:
-            self.scene.apply_item_delete(snap.id)
+        self.scene.begin_batch_mutation()
+        try:
+            for snap in self.snapshots:
+                self.scene.apply_item_delete(snap.id)
+        finally:
+            self.scene.end_batch_mutation()
         self.scene.notify_document_mutated()
 
     def undo(self) -> None:
-        for snap in self.snapshots:
-            restored = copy.deepcopy(snap)
-            restored.deleted = False
-            restored.touch()
-            self.scene.apply_item_upsert(restored)
+        self.scene.begin_batch_mutation()
+        try:
+            for snap in self.snapshots:
+                restored = copy.deepcopy(snap)
+                restored.deleted = False
+                restored.touch()
+                self.scene.apply_item_upsert(restored)
+        finally:
+            self.scene.end_batch_mutation()
         self.scene.notify_document_mutated()
 
 
@@ -71,17 +87,25 @@ class ModifyItemsCommand(QUndoCommand):
         self.after_items = [copy.deepcopy(it) for it in after_items]
 
     def redo(self) -> None:
-        for it in self.after_items:
-            cloned = copy.deepcopy(it)
-            cloned.touch()
-            self.scene.apply_item_upsert(cloned)
+        self.scene.begin_batch_mutation()
+        try:
+            for it in self.after_items:
+                cloned = copy.deepcopy(it)
+                cloned.touch()
+                self.scene.apply_item_upsert(cloned)
+        finally:
+            self.scene.end_batch_mutation()
         self.scene.notify_document_mutated()
 
     def undo(self) -> None:
-        for it in self.before_items:
-            cloned = copy.deepcopy(it)
-            cloned.touch()
-            self.scene.apply_item_upsert(cloned)
+        self.scene.begin_batch_mutation()
+        try:
+            for it in self.before_items:
+                cloned = copy.deepcopy(it)
+                cloned.touch()
+                self.scene.apply_item_upsert(cloned)
+        finally:
+            self.scene.end_batch_mutation()
         self.scene.notify_document_mutated()
 
 
@@ -105,21 +129,29 @@ class ReplaceItemsCommand(QUndoCommand):
         self.added_items = [copy.deepcopy(it) for it in added_items]
 
     def redo(self) -> None:
-        for snap in self.removed_snapshots:
-            self.scene.apply_item_delete(snap.id)
-        for it in self.added_items:
-            cloned = copy.deepcopy(it)
-            cloned.deleted = False
-            cloned.touch()
-            self.scene.apply_item_upsert(cloned)
+        self.scene.begin_batch_mutation()
+        try:
+            for snap in self.removed_snapshots:
+                self.scene.apply_item_delete(snap.id)
+            for it in self.added_items:
+                cloned = copy.deepcopy(it)
+                cloned.deleted = False
+                cloned.touch()
+                self.scene.apply_item_upsert(cloned)
+        finally:
+            self.scene.end_batch_mutation()
         self.scene.notify_document_mutated()
 
     def undo(self) -> None:
-        for it in self.added_items:
-            self.scene.apply_item_delete(it.id)
-        for snap in self.removed_snapshots:
-            restored = copy.deepcopy(snap)
-            restored.deleted = False
-            restored.touch()
-            self.scene.apply_item_upsert(restored)
+        self.scene.begin_batch_mutation()
+        try:
+            for it in self.added_items:
+                self.scene.apply_item_delete(it.id)
+            for snap in self.removed_snapshots:
+                restored = copy.deepcopy(snap)
+                restored.deleted = False
+                restored.touch()
+                self.scene.apply_item_upsert(restored)
+        finally:
+            self.scene.end_batch_mutation()
         self.scene.notify_document_mutated()

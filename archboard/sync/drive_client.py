@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import mimetypes
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -53,12 +54,21 @@ class DriveClient:
 
     def __init__(self, credentials: Any) -> None:
         self._credentials = credentials
+        self._cred_lock = threading.RLock()
         self._user_email: str = ""
         self._display_name: str = ""
 
     def _service(self):
-        # Build a fresh service per thread call because httplib2 is not thread-safe across threads
-        return build("drive", "v3", credentials=self._credentials, cache_discovery=False)
+        # Serialize credential refresh & service build across threads because httplib2/Credentials are not thread-safe
+        with self._cred_lock:
+            if getattr(self._credentials, "expired", False) and getattr(self._credentials, "refresh_token", None):
+                try:
+                    from google.auth.transport.requests import Request
+
+                    self._credentials.refresh(Request())
+                except Exception:
+                    pass
+            return build("drive", "v3", credentials=self._credentials, cache_discovery=False)
 
     def get_user_info(self) -> dict[str, str]:
         if self._user_email:

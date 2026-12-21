@@ -669,3 +669,251 @@ class DriveFolderPickerDialog(QDialog):
                 self.list_widget.addItem(it)
         except Exception as exc:
             QMessageBox.warning(self, tr("common.error"), str(exc))
+
+
+class NewBoardDialog(QDialog):
+    """Material Design 3 dialog to create either a Local Board or a Google Drive synced Board."""
+
+    def __init__(
+        self,
+        drive_client: DriveClient | None = None,
+        default_drive_root: str = "ArchBoard",
+        dark_mode: bool = False,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.drive_client = drive_client
+        self.default_drive_root = default_drive_root or "ArchBoard"
+        self._dark = dark_mode
+        self._chosen_folder_id: str = ""
+        self._chosen_folder_name: str = self.default_drive_root
+
+        self.setWindowTitle(tr("new_board.title"))
+        self.setModal(True)
+        self.setFixedWidth(512)
+
+        from PySide6.QtCore import QSize
+        from PySide6.QtWidgets import QFrame
+
+        bg = "#252932" if dark_mode else "#ECEFF4"
+        card_bg = "#2D333E" if dark_mode else "#F6F8FB"
+        border = "#3F4756" if dark_mode else "#C5CFDE"
+        fg = "#E8ECF2" if dark_mode else "#1F242D"
+        muted = "#98A4B8" if dark_mode else "#5B6576"
+        input_bg = "#1E222A" if dark_mode else "#FFFFFF"
+        sel_bg = "#1F3654" if dark_mode else "#DBEAFE"
+        sel_border = "#8AB4F8" if dark_mode else "#1A73E8"
+        hover_bg = "#353C4A" if dark_mode else "#E2E8F0"
+
+        self.setStyleSheet(f"""
+            QDialog {{
+                background-color: {bg};
+                color: {fg};
+            }}
+            QLabel#DialogTitle {{
+                color: {fg};
+                font-size: 17px;
+                font-weight: 700;
+                background: transparent;
+            }}
+            QLabel#FieldLabel {{
+                color: {muted};
+                font-size: 12px;
+                font-weight: 600;
+                background: transparent;
+            }}
+            QLineEdit {{
+                background-color: {input_bg};
+                color: {fg};
+                border: 1.5px solid {border};
+                border-radius: 10px;
+                padding: 8px 12px;
+                font-size: 14px;
+            }}
+            QLineEdit:focus {{
+                border: 1.5px solid {sel_border};
+            }}
+            QPushButton#OptionCard {{
+                background-color: {card_bg};
+                color: {fg};
+                border: 1.5px solid {border};
+                border-radius: 14px;
+                padding: 0px;
+            }}
+            QPushButton#OptionCard:hover {{
+                background-color: {hover_bg};
+            }}
+            QPushButton#OptionCard:checked {{
+                background-color: {sel_bg};
+                border: 2px solid {sel_border};
+            }}
+            QFrame#FolderPill {{
+                background-color: {card_bg};
+                border: 1px solid {border};
+                border-radius: 10px;
+            }}
+        """)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 20, 22, 20)
+        root.setSpacing(14)
+
+        title = QLabel(tr("new_board.title"))
+        title.setObjectName("DialogTitle")
+        root.addWidget(title)
+
+        # Board Name input
+        lbl_name = QLabel(tr("new_board.name_label"))
+        lbl_name.setObjectName("FieldLabel")
+        root.addWidget(lbl_name)
+
+        self.name_edit = QLineEdit(tr("tab.untitled"))
+        self.name_edit.setFixedHeight(40)
+        self.name_edit.selectAll()
+        self.name_edit.returnPressed.connect(self.accept)
+        root.addWidget(self.name_edit)
+
+        # Storage choice cards: Local vs Google Drive
+        lbl_store = QLabel(tr("new_board.storage_label"))
+        lbl_store.setObjectName("FieldLabel")
+        root.addWidget(lbl_store)
+
+        cards_row = QHBoxLayout()
+        cards_row.setSpacing(12)
+
+        self._storage_group = QButtonGroup(self)
+        self._storage_group.setExclusive(True)
+
+        def _make_option_card(icon_name: str, card_title: str, card_sub: str) -> QPushButton:
+            btn = QPushButton()
+            btn.setObjectName("OptionCard")
+            btn.setCheckable(True)
+            btn.setFixedHeight(72)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            blay = QHBoxLayout(btn)
+            blay.setContentsMargins(14, 10, 14, 10)
+            blay.setSpacing(12)
+
+            ico = QLabel()
+            ico.setPixmap(make_tool_icon(icon_name, dark_mode=dark_mode, size=24).pixmap(24, 24))
+            ico.setFixedSize(26, 26)
+            ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            ico.setStyleSheet("background: transparent;")
+            ico.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            blay.addWidget(ico)
+
+            txt_col = QVBoxLayout()
+            txt_col.setContentsMargins(0, 0, 0, 0)
+            txt_col.setSpacing(2)
+            t_lbl = QLabel(card_title)
+            t_lbl.setStyleSheet(f"color: {fg}; font-size: 13px; font-weight: 700; background: transparent;")
+            t_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            s_lbl = QLabel(card_sub)
+            s_lbl.setStyleSheet(f"color: {muted}; font-size: 11px; font-weight: 500; background: transparent;")
+            s_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            txt_col.addWidget(t_lbl)
+            txt_col.addWidget(s_lbl)
+            blay.addLayout(txt_col, 1)
+            return btn
+
+        self.btn_local = _make_option_card("folder", tr("new_board.local_title"), tr("new_board.local_desc"))
+        self._storage_group.addButton(self.btn_local)
+        cards_row.addWidget(self.btn_local, 1)
+
+        drive_sub = tr("new_board.drive_desc") if drive_client is not None else tr("new_board.drive_signin_desc")
+        self.btn_drive = _make_option_card("cloud", tr("new_board.drive_title"), drive_sub)
+        self._storage_group.addButton(self.btn_drive)
+        cards_row.addWidget(self.btn_drive, 1)
+
+        root.addLayout(cards_row)
+
+        # Target Google Drive folder bar (visible when Google Drive option is selected)
+        self.folder_bar = QFrame()
+        self.folder_bar.setObjectName("FolderPill")
+        fb_lay = QHBoxLayout(self.folder_bar)
+        fb_lay.setContentsMargins(12, 8, 10, 8)
+        fb_lay.setSpacing(8)
+
+        self.lbl_folder_prefix = QLabel(tr("new_board.folder_label"))
+        self.lbl_folder_prefix.setObjectName("FieldLabel")
+        fb_lay.addWidget(self.lbl_folder_prefix)
+
+        self.lbl_folder_path = QLabel(f"{self._chosen_folder_name} /")
+        self.lbl_folder_path.setStyleSheet(f"color: {fg}; font-size: 13px; font-weight: 600; background: transparent;")
+        fb_lay.addWidget(self.lbl_folder_path, 1)
+
+        self.btn_choose_folder = QPushButton(tr("new_board.choose_folder"))
+        self.btn_choose_folder.setObjectName("SecondaryBtn")
+        self.btn_choose_folder.setFixedHeight(30)
+        self.btn_choose_folder.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_choose_folder.setVisible(drive_client is not None)
+        self.btn_choose_folder.clicked.connect(self._pick_drive_folder)
+        fb_lay.addWidget(self.btn_choose_folder)
+
+        root.addWidget(self.folder_bar)
+
+        # Default selection: Google Drive if already connected, otherwise Local Board
+        if drive_client is not None:
+            self.btn_drive.setChecked(True)
+        else:
+            self.btn_local.setChecked(True)
+
+        self.btn_local.toggled.connect(self._sync_folder_visibility)
+        self.btn_drive.toggled.connect(self._sync_folder_visibility)
+        self._sync_folder_visibility()
+
+        # Footer buttons
+        footer = QHBoxLayout()
+        footer.setSpacing(10)
+        footer.addStretch()
+
+        self.btn_cancel = QPushButton(tr("common.cancel"))
+        self.btn_cancel.setObjectName("SecondaryBtn")
+        self.btn_cancel.setFixedHeight(38)
+        self.btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_cancel.clicked.connect(self.reject)
+        footer.addWidget(self.btn_cancel)
+
+        self.btn_create = QPushButton(tr("new_board.create_btn"))
+        self.btn_create.setObjectName("PrimaryBtn")
+        self.btn_create.setFixedHeight(38)
+        self.btn_create.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_create.clicked.connect(self.accept)
+        footer.addWidget(self.btn_create)
+        root.addLayout(footer)
+
+        self.name_edit.setFocus()
+
+    def _sync_folder_visibility(self) -> None:
+        self.folder_bar.setVisible(self.btn_drive.isChecked())
+        self.adjustSize()
+
+    def _pick_drive_folder(self) -> None:
+        if self.drive_client is None:
+            return
+        dlg = DriveFolderPickerDialog(
+            self.drive_client,
+            initial_board_name=self.board_name(),
+            default_root_name=self.default_drive_root,
+            parent=self,
+        )
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._chosen_folder_id = dlg.current_folder_id()
+            self._chosen_folder_name = dlg.current_folder_name()
+            self.lbl_folder_path.setText(f"{self._chosen_folder_name} /")
+            picked_name = dlg.board_name()
+            if picked_name:
+                self.name_edit.setText(picked_name)
+
+    def board_name(self) -> str:
+        return self.name_edit.text().strip() or tr("tab.untitled")
+
+    def is_drive_selected(self) -> bool:
+        return self.btn_drive.isChecked()
+
+    def chosen_drive_folder_id(self) -> str:
+        return self._chosen_folder_id
+
+    def chosen_drive_folder_name(self) -> str:
+        return self._chosen_folder_name
+
