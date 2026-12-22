@@ -591,4 +591,116 @@ def test_new_board_dialog_local_and_drive_options(qapp):
     assert dlg_online.folder_bar.isHidden() is True
 
 
+def test_inline_textbox_sticky_callout_editing_and_autofit(qapp, tmp_path: Path):
+    from PySide6.QtCore import QPointF
+    from archboard.canvas.items import CalloutGraphicsItem, StickyNoteItem, TextBoxItem
+    from archboard.canvas.scene import BoardScene
+    from archboard.canvas.view import InfiniteCanvasView
+    from archboard.core.models import BoardDocument
+    from archboard.ui.toolbars import ContextSelectionBar
+
+    doc = BoardDocument(name="Inline Text Test")
+    scene = BoardScene(doc, tmp_path)
+    view = InfiniteCanvasView(scene)
+    view.resize(1000, 700)
+
+    # 1. Creating a TextBox starts direct on-canvas inline editing immediately (no popup!)
+    view._create_text_at(QPointF(120.0, 140.0))
+    assert view._inline_editor is not None
+    assert isinstance(view._inline_item, TextBoxItem)
+    tb = view._inline_item
+    origin_x, origin_y = tb.model.x, tb.model.y
+    w_empty, h_empty = tb.model.width, tb.model.height
+
+    # Typing a long single line expands width while keeping top-left anchored
+    view._inline_editor.setPlainText("AFC934 - Architectural Revision Note to Update")
+    qapp.processEvents()
+    assert tb.model.width > w_empty + 150.0
+    assert tb.model.x == origin_x
+    assert tb.model.y == origin_y
+
+    # Typing multiple lines expands height cleanly
+    w_one_line = tb.model.width
+    h_one_line = tb.model.height
+    view._inline_editor.setPlainText("AFC934 - to update\nSecond line of architectural note\nThird line")
+    qapp.processEvents()
+    assert tb.model.height > h_one_line + 25.0
+
+    # Shortening text shrinks bounding box tightly back to fit
+    view._inline_editor.setPlainText("AFC934")
+    qapp.processEvents()
+    assert tb.model.width < w_one_line
+    assert tb.model.height <= h_one_line + 2.0
+
+    # Commit saves final text and closes editor
+    view.commit_inline_text_edit()
+    assert view._inline_editor is None
+    assert tb._inline_editing is False
+    assert tb.model.data["text"] == "AFC934"
+
+    # Re-opening inline edit on existing TextBox works directly without popup
+    view.start_inline_text_edit(tb)
+    assert view._inline_editor is not None
+    assert view._inline_editor.toPlainText() == "AFC934"
+    view._inline_editor.setPlainText("AFC934 - to update")
+    view.commit_inline_text_edit()
+    assert tb.model.data["text"] == "AFC934 - to update"
+
+    # Changing font size via ContextSelectionBar automatically expands TextBox frame to fit
+    ctx = ContextSelectionBar(scene, dark_mode=False)
+    w_before_fs, h_before_fs = tb.model.width, tb.model.height
+    ctx.update_for_selection([tb])
+    ctx._change_font_size(32)
+    assert tb.model.width > w_before_fs
+    assert tb.model.height > h_before_fs
+
+    # 2. Brand-new TextBox left empty is discarded cleanly on commit (no empty ghost items)
+    count_before = len(scene.graphics_items)
+    view._create_text_at(QPointF(400.0, 200.0))
+    assert view._inline_editor is not None
+    assert len(scene.graphics_items) == count_before + 1
+    view.commit_inline_text_edit()
+    assert len(scene.graphics_items) == count_before
+
+    # 3. StickyNoteItem & CalloutGraphicsItem also edit directly inline and auto-expand
+    view._create_sticky_at(QPointF(200.0, 380.0))
+    assert view._inline_editor is not None and isinstance(view._inline_item, StickyNoteItem)
+    sticky = view._inline_item
+    view._inline_editor.setPlainText("\n".join(f"Note line {i}" for i in range(12)))
+    qapp.processEvents()
+    assert sticky.model.height > 180.0
+    view.commit_inline_text_edit()
+    assert "Note line 11" in sticky.model.data["text"]
+
+    callout_model = BoardItem(
+        id="co1",
+        kind="callout",
+        x=500.0,
+        y=300.0,
+        width=200.0,
+        height=80.0,
+        data={
+            "target_pt": [500.0, 300.0],
+            "box_pt": [620.0, 240.0],
+            "box_w": 160.0,
+            "box_h": 48.0,
+            "text": "Short",
+            "font_size": 12,
+        },
+    )
+    scene.push_add_command([callout_model], "Add Callout")
+    co = scene.graphics_items["co1"]
+    assert isinstance(co, CalloutGraphicsItem)
+    view.start_inline_text_edit(co)
+    assert view._inline_editor is not None
+    view._inline_editor.setPlainText("Check structural clearance at detention tank canopy\nVerify FFL +5.738")
+    qapp.processEvents()
+    assert float(co.model.data["box_w"]) > 160.0
+    assert float(co.model.data["box_h"]) > 48.0
+    view.commit_inline_text_edit()
+    assert "FFL +5.738" in co.model.data["text"]
+    view.close()
+    qapp.processEvents()
+
+
 

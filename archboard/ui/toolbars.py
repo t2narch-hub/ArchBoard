@@ -634,6 +634,13 @@ class ContextSelectionBar(QFrame):
     def _change_font_size(self, val: int) -> None:
         if not self._items:
             return
+        from PySide6.QtGui import QFont
+        from archboard.canvas.items import (
+            compute_callout_autofit_size,
+            compute_sticky_autofit_height,
+            compute_textbox_autofit_size,
+        )
+
         before = [copy.deepcopy(g.model) for g in self._items]
         after = []
         for g in self._items:
@@ -642,6 +649,21 @@ class ContextSelectionBar(QFrame):
                 m.kind == "shape" and m.data.get("shape_type") in ("rect", "ellipse")
             ):
                 m.data["font_size"] = val
+                if m.kind == "text":
+                    font = QFont("Segoe UI", int(val))
+                    font.setBold(bool(m.data.get("bold", False)))
+                    font.setItalic(bool(m.data.get("italic", False)))
+                    fw, fh = compute_textbox_autofit_size(str(m.data.get("text", "")), font)
+                    m.width = fw
+                    m.height = fh
+                elif m.kind == "callout":
+                    bw, bh = compute_callout_autofit_size(str(m.data.get("text", "")), int(val))
+                    m.data["box_w"] = bw
+                    m.data["box_h"] = bh
+                elif m.kind == "sticky":
+                    m.height = compute_sticky_autofit_height(
+                        str(m.data.get("text", "")), int(val), m.width, min_h=max(180.0, m.height)
+                    )
             after.append(m)
         self.board_scene.push_modify_command(before, after, "Change Font Size")
 

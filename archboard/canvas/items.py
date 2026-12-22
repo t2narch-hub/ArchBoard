@@ -234,6 +234,90 @@ def compute_shape_autofit_size(
     return round(w, 1), round(h, 1)
 
 
+def compute_textbox_autofit_size(
+    text: str,
+    font: QFont,
+    min_w: float = 64.0,
+    min_h: float = 34.0,
+) -> tuple[float, float]:
+    """Compute exact bounding box (width, height) for a TextBoxItem to fit typed text tightly without clipping."""
+    fm = QFontMetricsF(font)
+    lh = max(fm.lineSpacing(), fm.height(), 16.0)
+    pad_x = 20.0  # 6px left + 6px right + 8px cursor/kerning buffer
+    pad_y = 12.0  # 4px top + 4px bottom + 4px breathing room
+    base_min_h = max(min_h, math.ceil(lh) + pad_y)
+    if not text:
+        return round(min_w, 1), round(base_min_h, 1)
+
+    lines = text.split("\n")
+    max_line_w = max((fm.horizontalAdvance(line) for line in lines), default=0.0)
+
+    doc = QTextDocument()
+    doc.setDocumentMargin(0.0)
+    doc.setDefaultFont(font)
+    doc.setTextWidth(-1.0)
+    doc.setPlainText(text)
+
+    content_w = max(max_line_w, float(doc.idealWidth()))
+    content_h = max(len(lines) * lh, float(doc.size().height()))
+    fit_w = max(min_w, math.ceil(content_w) + pad_x)
+    fit_h = max(base_min_h, math.ceil(content_h) + pad_y)
+    return round(fit_w, 1), round(fit_h, 1)
+
+
+def compute_callout_autofit_size(
+    text: str,
+    font_size: int,
+    min_w: float = 160.0,
+    min_h: float = 48.0,
+    max_single_line_w: float = 440.0,
+) -> tuple[float, float]:
+    """Compute bounding box (box_w, box_h) for a CalloutItem so typed notes never clip."""
+    font = QFont("Segoe UI", max(8, int(font_size)), QFont.Weight.Medium)
+    fm = QFontMetricsF(font)
+    lh = max(fm.lineSpacing(), fm.height(), 14.0)
+    pad_x = 26.0
+    pad_y = 16.0
+    if not text:
+        return round(min_w, 1), round(max(min_h, lh + pad_y), 1)
+
+    lines = text.split("\n")
+    raw_w = max((fm.horizontalAdvance(line) for line in lines), default=0.0) + pad_x
+    box_w = max(min_w, min(max_single_line_w, math.ceil(raw_w)))
+
+    doc = QTextDocument()
+    doc.setDocumentMargin(0.0)
+    doc.setDefaultFont(font)
+    opt = QTextOption()
+    opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    doc.setDefaultTextOption(opt)
+    doc.setTextWidth(max(40.0, box_w - pad_x + 4.0))
+    doc.setPlainText(text)
+    box_h = max(min_h, math.ceil(doc.size().height()) + pad_y)
+    return round(box_w, 1), round(box_h, 1)
+
+
+def compute_sticky_autofit_height(
+    text: str,
+    font_size: int,
+    width: float,
+    min_h: float = 180.0,
+) -> float:
+    """Expand StickyNoteItem height vertically when multi-line note text grows beyond current height."""
+    if not text:
+        return round(min_h, 1)
+    font = QFont("Segoe UI", max(8, int(font_size)))
+    doc = QTextDocument()
+    doc.setDocumentMargin(0.0)
+    doc.setDefaultFont(font)
+    opt = QTextOption()
+    opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    doc.setDefaultTextOption(opt)
+    doc.setTextWidth(max(40.0, float(width) - 28.0))
+    doc.setPlainText(text)
+    return round(max(min_h, math.ceil(doc.size().height()) + 36.0), 1)
+
+
 def compute_smart_adaptive_font_size(
     text: str,
     base_font_size: int,
@@ -1102,9 +1186,11 @@ class StrokeGraphicsItem(BaseBoardGraphicsItem):
 
 
 class StickyNoteItem(BaseBoardGraphicsItem):
-    """Architectural pastel sticky note with inline double-click editing and clickable hyperlinks."""
+    """Architectural pastel sticky note with direct on-canvas inline editing and clickable hyperlinks."""
 
     def _hyperlink_spec(self) -> tuple[str, QRectF, QFont, Qt.AlignmentFlag, bool] | None:
+        if self._inline_editing:
+            return None
         text = self.model.data.get("text", "")
         if not text:
             return None
@@ -1114,12 +1200,20 @@ class StickyNoteItem(BaseBoardGraphicsItem):
     def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if self.model.locked:
             return
+        views = self.board_scene.views()
+        if views and hasattr(views[0], "start_inline_text_edit"):
+            views[0].start_inline_text_edit(self)
+            event.accept()
+            return
         before = copy.deepcopy(self.model)
         text, ok = QInputDialog.getMultiLineText(
             None, "Sticky Note", "Note text:", self.model.data.get("text", "")
         )
         if ok and text != self.model.data.get("text", ""):
             self.model.data["text"] = text
+            self.model.height = compute_sticky_autofit_height(
+                text, int(self.model.data.get("font_size", 14)), self.model.width, min_h=max(180.0, self.model.height)
+            )
             self.sync_from_model()
             self.board_scene.push_modify_command([before], [copy.deepcopy(self.model)], "Edit Sticky Note")
 
@@ -1150,29 +1244,30 @@ class StickyNoteItem(BaseBoardGraphicsItem):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawRoundedRect(bar, 8, 8)
 
-        # Text with hyperlink styling
-        text_rect = r.adjusted(14, 18, -14, -12)
-        text = self.model.data.get("text", "")
-        font = QFont("Segoe UI", font_size)
-        if not text:
-            muted = QColor(text_color)
-            muted.setAlpha(110)
-            painter.setPen(muted)
-            painter.setFont(font)
-            painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, "Double-click to edit...")
-        elif extract_urls(text):
-            link_col = QColor("#60A5FA") if bg.lightness() < 120 else QColor("#0B57D0")
-            paint_rich_text(painter, text_rect, text, font, text_color, link_col, align=Qt.AlignmentFlag.AlignLeft, valign_center=False)
-        else:
-            painter.setPen(text_color)
-            painter.setFont(font)
-            painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, text)
+        # Text with hyperlink styling (hidden while live inline QTextEdit overlays it)
+        if not self._inline_editing:
+            text_rect = r.adjusted(14, 18, -14, -12)
+            text = self.model.data.get("text", "")
+            font = QFont("Segoe UI", font_size)
+            if not text:
+                muted = QColor(text_color)
+                muted.setAlpha(110)
+                painter.setPen(muted)
+                painter.setFont(font)
+                painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, "Double-click to edit...")
+            elif extract_urls(text):
+                link_col = QColor("#60A5FA") if bg.lightness() < 120 else QColor("#0B57D0")
+                paint_rich_text(painter, text_rect, text, font, text_color, link_col, align=Qt.AlignmentFlag.AlignLeft, valign_center=False)
+            else:
+                painter.setPen(text_color)
+                painter.setFont(font)
+                painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, text)
         painter.restore()
         self.paint_selection_overlay(painter)
 
 
 class TextBoxItem(BaseBoardGraphicsItem):
-    """Editable rich-style text annotation box with clickable hyperlinks."""
+    """Direct on-canvas editable text box with live auto-expanding frame and clickable hyperlinks."""
 
     def _text_font(self) -> QFont:
         font_size = int(self.model.data.get("font_size", 18))
@@ -1181,12 +1276,30 @@ class TextBoxItem(BaseBoardGraphicsItem):
         font.setItalic(bool(self.model.data.get("italic", False)))
         return font
 
+    def autofit_to_text(self, text: str | None = None) -> None:
+        """Expand or shrink bounding box tightly around `text` anchored at top-left (x, y)."""
+        txt = str(self.model.data.get("text", "")) if text is None else text
+        fw, fh = compute_textbox_autofit_size(txt, self._text_font())
+        self.model.width = fw
+        self.model.height = fh
+        self.sync_from_model()
+        self.board_scene.update_connectors_for(self.item_id)
+
     def _hyperlink_spec(self) -> tuple[str, QRectF, QFont, Qt.AlignmentFlag, bool] | None:
-        text = self.model.data.get("text", "Text")
+        if self._inline_editing:
+            return None
+        text = str(self.model.data.get("text", ""))
+        if not text:
+            return None
         return (text, self.content_rect().adjusted(6, 4, -6, -4), self._text_font(), Qt.AlignmentFlag.AlignLeft, False)
 
     def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if self.model.locked:
+            return
+        views = self.board_scene.views()
+        if views and hasattr(views[0], "start_inline_text_edit"):
+            views[0].start_inline_text_edit(self)
+            event.accept()
             return
         before = copy.deepcopy(self.model)
         text, ok = QInputDialog.getMultiLineText(
@@ -1194,24 +1307,30 @@ class TextBoxItem(BaseBoardGraphicsItem):
         )
         if ok and text != self.model.data.get("text", ""):
             self.model.data["text"] = text
-            self.sync_from_model()
+            self.autofit_to_text(text)
             self.board_scene.push_modify_command([before], [copy.deepcopy(self.model)], "Edit Text")
 
     def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         r = self.content_rect()
-        color = QColor(self.model.data.get("color", "#0F172A"))
-        font = self._text_font()
-        text = self.model.data.get("text", "Text")
-        text_rect = r.adjusted(6, 4, -6, -4)
-        if extract_urls(text):
-            link_col = QColor("#60A5FA") if color.lightness() > 160 else QColor("#1A73E8")
-            paint_rich_text(painter, text_rect, text, font, color, link_col, align=Qt.AlignmentFlag.AlignLeft, valign_center=False)
+        if self._inline_editing:
+            # Crisp focus border showing the live auto-expanding text frame while typing
+            painter.setBrush(QBrush(QColor(26, 115, 232, 12)))
+            painter.setPen(QPen(QColor("#1A73E8"), 1.5))
+            painter.drawRoundedRect(r, 6, 6)
         else:
-            painter.setFont(font)
-            painter.setPen(color)
-            painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, text)
+            color = QColor(self.model.data.get("color", "#0F172A"))
+            font = self._text_font()
+            text = str(self.model.data.get("text", ""))
+            text_rect = r.adjusted(6, 4, -6, -4)
+            if extract_urls(text):
+                link_col = QColor("#60A5FA") if color.lightness() > 160 else QColor("#1A73E8")
+                paint_rich_text(painter, text_rect, text, font, color, link_col, align=Qt.AlignmentFlag.AlignLeft, valign_center=False)
+            elif text:
+                painter.setFont(font)
+                painter.setPen(color)
+                painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, text)
         painter.restore()
         self.paint_selection_overlay(painter)
 
@@ -1480,6 +1599,8 @@ class CalloutGraphicsItem(BaseBoardGraphicsItem):
         return QPointF(tp[0], tp[1]), QRectF(bp[0], bp[1], bw, bh)
 
     def _hyperlink_spec(self) -> tuple[str, QRectF, QFont, Qt.AlignmentFlag, bool] | None:
+        if self._inline_editing:
+            return None
         _, box = self._geom()
         text = str(self.model.data.get("text", "Callout"))
         font_size = int(self.model.data.get("font_size", 12))
@@ -1492,12 +1613,20 @@ class CalloutGraphicsItem(BaseBoardGraphicsItem):
     def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if self.model.locked:
             return
+        views = self.board_scene.views()
+        if views and hasattr(views[0], "start_inline_text_edit"):
+            views[0].start_inline_text_edit(self)
+            event.accept()
+            return
         before = copy.deepcopy(self.model)
         text, ok = QInputDialog.getMultiLineText(
             None, "Callout Note", "Callout text:", self.model.data.get("text", "")
         )
         if ok and text != self.model.data.get("text", ""):
             self.model.data["text"] = text
+            bw, bh = compute_callout_autofit_size(text, int(self.model.data.get("font_size", 12)))
+            self.model.data["box_w"] = bw
+            self.model.data["box_h"] = bh
             self.sync_from_model()
             self.board_scene.push_modify_command([before], [copy.deepcopy(self.model)], "Edit Callout")
 
@@ -1541,20 +1670,21 @@ class CalloutGraphicsItem(BaseBoardGraphicsItem):
         painter.setPen(QPen(stroke_col, 1.8))
         painter.drawRoundedRect(box, 8, 8)
 
-        text = str(self.model.data.get("text", "Callout"))
-        font = QFont("Segoe UI", font_size, QFont.Weight.Medium)
-        text_rect = box.adjusted(10, 6, -10, -6)
-        if extract_urls(text):
-            link_col = QColor("#60A5FA") if fill_col.lightness() < 120 else QColor("#0B57D0")
-            paint_rich_text(painter, text_rect, text, font, text_col, link_col, align=Qt.AlignmentFlag.AlignLeft, valign_center=True)
-        else:
-            painter.setPen(text_col)
-            painter.setFont(font)
-            painter.drawText(
-                text_rect,
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap,
-                text,
-            )
+        if not self._inline_editing:
+            text = str(self.model.data.get("text", "Callout"))
+            font = QFont("Segoe UI", font_size, QFont.Weight.Medium)
+            text_rect = box.adjusted(10, 6, -10, -6)
+            if extract_urls(text):
+                link_col = QColor("#60A5FA") if fill_col.lightness() < 120 else QColor("#0B57D0")
+                paint_rich_text(painter, text_rect, text, font, text_col, link_col, align=Qt.AlignmentFlag.AlignLeft, valign_center=True)
+            else:
+                painter.setPen(text_col)
+                painter.setFont(font)
+                painter.drawText(
+                    text_rect,
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap,
+                    text,
+                )
         painter.restore()
         self.paint_selection_overlay(painter)
 

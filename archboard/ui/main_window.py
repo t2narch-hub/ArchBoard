@@ -250,8 +250,11 @@ class MainWindow(QMainWindow):
         self._apply_theme()
         self._try_silent_drive_restore()
 
+        self._update_check_timer = QTimer(self)
+        self._update_check_timer.setSingleShot(True)
+        self._update_check_timer.timeout.connect(lambda: self.updater.check_async(manual=False))
         if self.settings.auto_check_updates:
-            QTimer.singleShot(2500, lambda: self.updater.check_async(manual=False))
+            self._update_check_timer.start(2500)
 
     def _setup_shortcuts(self) -> None:
         def _bind(seq: str, fn) -> None:
@@ -820,6 +823,7 @@ class MainWindow(QMainWindow):
                 w.apply_theme_and_language(dark)
 
     def closeEvent(self, event) -> None:
+        self._update_check_timer.stop()
         self.updater.shutdown()
         for i in range(1, self.tabs.count()):
             w = self.tabs.widget(i)

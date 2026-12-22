@@ -15,6 +15,7 @@ from PySide6.QtGui import (
     QDragEnterEvent,
     QDropEvent,
     QFont,
+    QFontInfo,
     QKeyEvent,
     QMouseEvent,
     QPainter,
@@ -29,11 +30,17 @@ from PySide6.QtWidgets import QApplication, QFrame, QGraphicsView, QTextEdit
 from archboard.canvas.items import (
     CARDINAL_PORTS,
     BaseBoardGraphicsItem,
+    CalloutGraphicsItem,
     ConnectorGraphicsItem,
     ShapeGraphicsItem,
+    StickyNoteItem,
     StrokeGraphicsItem,
+    TextBoxItem,
     cardinal_port_point_for_model,
+    compute_callout_autofit_size,
     compute_shape_autofit_size,
+    compute_sticky_autofit_height,
+    compute_textbox_autofit_size,
     shape_text_inner_rect,
 )
 from archboard.canvas.scene import BoardScene
@@ -128,12 +135,13 @@ class InfiniteCanvasView(QGraphicsView):
 
         self._erased_in_drag: list[str] = []
 
-        # Inline Geometry Text editor state
+        # Inline On-Canvas Text Editor state (TextBox, Shape, StickyNote, Callout)
         self._inline_editor: QTextEdit | None = None
-        self._inline_shape: ShapeGraphicsItem | None = None
+        self._inline_item: BaseBoardGraphicsItem | None = None
         self._inline_before: BoardItem | None = None
         self._inline_origin_w: float = 0.0
         self._inline_origin_h: float = 0.0
+        self._inline_is_new: bool = False
 
         # Mindmap Quick-Connect drag state (4 cardinal ports)
         self._qc_active: bool = False
@@ -151,6 +159,11 @@ class InfiniteCanvasView(QGraphicsView):
         if zoom > 0:
             self.scale(zoom, zoom)
         self.centerOn(float(vp.get("cx", 0.0)), float(vp.get("cy", 0.0)))
+
+    def scrollContentsBy(self, dx: int, dy: int) -> None:
+        super().scrollContentsBy(dx, dy)
+        if getattr(self, "_inline_editor", None) is not None:
+            self._reposition_inline_editor()
 
     # ------------------------------------------------------------------
     # Tool & Zoom API
@@ -733,19 +746,22 @@ class InfiniteCanvasView(QGraphicsView):
         if gi:
             self.board_scene.clearSelection()
             gi.setSelected(True)
+            self.start_inline_text_edit(gi, is_new=False)
 
     def _create_text_at(self, scene_pt: QPointF) -> None:
         preset = CANVAS_BACKGROUNDS.get(self.board_scene.document.background, CANVAS_BACKGROUNDS["dot_grid"])
         color = "#F8FAFC" if preset.is_dark else "#0F172A"
+        font = QFont("Segoe UI", 18)
+        init_w, init_h = compute_textbox_autofit_size("", font)
         item = BoardItem(
             kind="text",
-            x=scene_pt.x() - 90.0,
-            y=scene_pt.y() - 24.0,
-            width=240.0,
-            height=56.0,
+            x=scene_pt.x(),
+            y=scene_pt.y() - init_h * 0.5,
+            width=init_w,
+            height=init_h,
             z_index=self.board_scene.document.next_z_index(),
             data={
-                "text": "Double-click to edit",
+                "text": "",
                 "color": color,
                 "font_size": 18,
                 "bold": False,
@@ -757,6 +773,7 @@ class InfiniteCanvasView(QGraphicsView):
         if gi:
             self.board_scene.clearSelection()
             gi.setSelected(True)
+            self.start_inline_text_edit(gi, is_new=True)
 
     def _find_anchor_item_at(self, scene_pt: QPointF) -> str:
         for it in self.board_scene.items(scene_pt):
@@ -923,6 +940,8 @@ class InfiniteCanvasView(QGraphicsView):
             self.board_scene.clearSelection()
             created_g.setSelected(True)
         self.set_tool("select")
+        if isinstance(created_g, CalloutGraphicsItem):
+            self.start_inline_text_edit(created_g, is_new=False)
 
     # ------------------------------------------------------------------
     # Drag & Drop Images / PDFs directly onto Canvas
@@ -1022,47 +1041,82 @@ class InfiniteCanvasView(QGraphicsView):
                 self.pdf_files_dropped.emit(pdf_paths, center)
                 return
 
-        # 4. Plain text pasted -> create Text Box
+        # 4. Plain text pasted -> create auto-fitted Text Box
         if mime.hasText() and mime.text().strip():
             preset = CANVAS_BACKGROUNDS.get(self.board_scene.document.background, CANVAS_BACKGROUNDS["dot_grid"])
             color = "#F8FAFC" if preset.is_dark else "#0F172A"
+            pasted = mime.text().strip()
+            fit_w, fit_h = compute_textbox_autofit_size(pasted, QFont("Segoe UI", 16))
             item = BoardItem(
                 kind="text",
-                x=center.x() - 120.0,
-                y=center.y() - 30.0,
-                width=280.0,
-                height=80.0,
+                x=center.x() - fit_w * 0.5,
+                y=center.y() - fit_h * 0.5,
+                width=fit_w,
+                height=fit_h,
                 z_index=self.board_scene.document.next_z_index(),
-                data={"text": mime.text().strip(), "color": color, "font_size": 16, "bold": False, "italic": False},
+                data={"text": pasted, "color": color, "font_size": 16, "bold": False, "italic": False},
             )
             self.board_scene.push_add_command([item], "Paste Text")
 
     # ------------------------------------------------------------------
-    # Inline Geometry Text Editor (Double-click Shape -> Live Autofit)
+    # Direct On-Canvas Inline Text Editor (TextBox, Sticky, Callout, Shape)
     # ------------------------------------------------------------------
 
     def start_inline_shape_edit(self, shape_item: ShapeGraphicsItem) -> None:
-        """Open a floating QTextEdit overlay directly over a ShapeGraphicsItem for live editing."""
-        if shape_item.model.locked or not shape_item.supports_text():
+        """Backward-compatible wrapper for direct inline editing on a ShapeGraphicsItem."""
+        self.start_inline_text_edit(shape_item, is_new=False)
+
+    def start_inline_text_edit(self, item: BaseBoardGraphicsItem, *, is_new: bool = False) -> None:
+        """Open a live borderless QTextEdit directly inside the item's frame with real-time auto-fit."""
+        if item.model.locked:
+            return
+        if isinstance(item, ShapeGraphicsItem) and not item.supports_text():
+            return
+        if not isinstance(item, (TextBoxItem, StickyNoteItem, CalloutGraphicsItem, ShapeGraphicsItem)):
             return
         if self._inline_editor is not None:
-            self.commit_inline_shape_edit()
+            self.commit_inline_text_edit()
 
-        self._inline_shape = shape_item
-        self._inline_before = copy.deepcopy(shape_item.model)
-        self._inline_origin_w = float(shape_item.model.width)
-        self._inline_origin_h = float(shape_item.model.height)
-        shape_item._inline_editing = True
-        shape_item.update()
+        self._inline_item = item
+        self._inline_is_new = is_new
+        self._inline_before = copy.deepcopy(item.model)
+        if isinstance(item, CalloutGraphicsItem):
+            self._inline_origin_w = float(item.model.data.get("box_w", 190.0))
+            self._inline_origin_h = float(item.model.data.get("box_h", 64.0))
+        else:
+            self._inline_origin_w = float(item.model.width)
+            self._inline_origin_h = float(item.model.height)
+        item._inline_editing = True
+        item.update()
 
         editor = QTextEdit(self.viewport())
         editor.setFrameShape(QFrame.Shape.NoFrame)
         editor.setAcceptRichText(False)
         editor.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         editor.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        editor.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        editor.document().setDocumentMargin(0.0)
 
-        text_col, _ = shape_item._effective_text_colors()
+        if isinstance(item, TextBoxItem):
+            editor.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
+            editor.setAlignment(Qt.AlignmentFlag.AlignLeft)
+            text_col = QColor(item.model.data.get("color", "#0F172A"))
+            pad_css = "0px"
+        elif isinstance(item, ShapeGraphicsItem):
+            editor.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
+            editor.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            text_col, _ = item._effective_text_colors()
+            pad_css = "2px"
+        elif isinstance(item, StickyNoteItem):
+            editor.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
+            editor.setAlignment(Qt.AlignmentFlag.AlignLeft)
+            text_col = QColor(item.model.data.get("text_color", "#1E293B"))
+            pad_css = "0px"
+        else:  # CalloutGraphicsItem
+            editor.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
+            editor.setAlignment(Qt.AlignmentFlag.AlignLeft)
+            text_col = QColor(item.model.data.get("text_color", "#0F172A"))
+            pad_css = "0px"
+
         editor.setStyleSheet(
             f"QTextEdit {{"
             f"  background: transparent;"
@@ -1070,11 +1124,13 @@ class InfiniteCanvasView(QGraphicsView):
             f"  color: {text_col.name()};"
             f"  selection-background-color: #1A73E8;"
             f"  selection-color: #FFFFFF;"
-            f"  padding: 2px;"
+            f"  padding: {pad_css};"
             f"}}"
         )
-        editor.setPlainText(str(shape_item.model.data.get("text", "")))
-        editor.selectAll()
+        initial_text = str(item.model.data.get("text", ""))
+        editor.setPlainText(initial_text)
+        if initial_text:
+            editor.selectAll()
         editor.textChanged.connect(self._on_inline_text_changed)
         editor.installEventFilter(self)
 
@@ -1085,83 +1141,155 @@ class InfiniteCanvasView(QGraphicsView):
 
     def _reposition_inline_editor(self) -> None:
         editor = self._inline_editor
-        shape = self._inline_shape
-        if editor is None or shape is None:
+        item = self._inline_item
+        if editor is None or item is None:
             return
-        inner_local = shape_text_inner_rect(
-            shape.content_rect(),
-            str(shape.model.data.get("shape_type", "rect")),
-        )
-        scene_poly = shape.mapToScene(inner_local)
-        vp_rect = self.mapFromScene(scene_poly).boundingRect()
-        w = max(48, vp_rect.width())
-        h = max(28, vp_rect.height())
-        editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
-
-        base_fs = int(shape.model.data.get("font_size", 14))
         zoom = max(0.25, self.current_zoom())
-        px_size = max(9, int(round(base_fs * zoom * 1.12)))
-        f = QFont("Segoe UI")
-        f.setPixelSize(px_size)
-        f.setWeight(QFont.Weight.Medium)
-        editor.setFont(f)
+
+        if isinstance(item, TextBoxItem):
+            inner_local = item.content_rect().adjusted(6.0, 4.0, -6.0, -4.0)
+            scene_poly = item.mapToScene(inner_local)
+            vp_rect = self.mapFromScene(scene_poly).boundingRect()
+            # Give slight right/bottom cushion so cursor never clips while frame expands live
+            w = max(56, vp_rect.width() + 18)
+            h = max(26, vp_rect.height() + 8)
+            editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
+            base_font = item._text_font()
+            px_size = max(9, int(round(max(12.0, float(QFontInfo(base_font).pixelSize())) * zoom)))
+            f = QFont(base_font.family())
+            f.setPixelSize(px_size)
+            f.setBold(base_font.bold())
+            f.setItalic(base_font.italic())
+            editor.setFont(f)
+        elif isinstance(item, ShapeGraphicsItem):
+            inner_local = shape_text_inner_rect(
+                item.content_rect(),
+                str(item.model.data.get("shape_type", "rect")),
+            )
+            scene_poly = item.mapToScene(inner_local)
+            vp_rect = self.mapFromScene(scene_poly).boundingRect()
+            w = max(48, vp_rect.width())
+            h = max(28, vp_rect.height())
+            editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
+            base_fs = int(item.model.data.get("font_size", 14))
+            px_size = max(9, int(round(base_fs * zoom * 1.12)))
+            f = QFont("Segoe UI")
+            f.setPixelSize(px_size)
+            f.setWeight(QFont.Weight.Medium)
+            editor.setFont(f)
+        elif isinstance(item, StickyNoteItem):
+            inner_local = item.content_rect().adjusted(14.0, 18.0, -14.0, -12.0)
+            scene_poly = item.mapToScene(inner_local)
+            vp_rect = self.mapFromScene(scene_poly).boundingRect()
+            w = max(60, vp_rect.width())
+            h = max(36, vp_rect.height())
+            editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
+            base_font = QFont("Segoe UI", int(item.model.data.get("font_size", 14)))
+            px_size = max(9, int(round(max(10.0, float(QFontInfo(base_font).pixelSize())) * zoom)))
+            f = QFont("Segoe UI")
+            f.setPixelSize(px_size)
+            editor.setFont(f)
+        elif isinstance(item, CalloutGraphicsItem):
+            _, box = item._geom()
+            inner_local = box.adjusted(10.0, 6.0, -10.0, -6.0)
+            scene_poly = item.mapToScene(inner_local)
+            vp_rect = self.mapFromScene(scene_poly).boundingRect()
+            w = max(60, vp_rect.width() + 8)
+            h = max(24, vp_rect.height() + 4)
+            editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
+            base_font = QFont("Segoe UI", int(item.model.data.get("font_size", 12)), QFont.Weight.Medium)
+            px_size = max(9, int(round(max(10.0, float(QFontInfo(base_font).pixelSize())) * zoom)))
+            f = QFont("Segoe UI")
+            f.setPixelSize(px_size)
+            f.setWeight(QFont.Weight.Medium)
+            editor.setFont(f)
 
     def _on_inline_text_changed(self) -> None:
         editor = self._inline_editor
-        shape = self._inline_shape
-        if editor is None or shape is None:
+        item = self._inline_item
+        if editor is None or item is None:
             return
         text = editor.toPlainText()
-        shape.model.data["text"] = text
-        base_fs = int(shape.model.data.get("font_size", 14))
-        stype = str(shape.model.data.get("shape_type", "rect"))
+        item.model.data["text"] = text
 
-        new_w, new_h = compute_shape_autofit_size(
-            text,
-            base_fs,
-            self._inline_origin_w,
-            self._inline_origin_h,
-            stype,
-        )
-        cx = shape.model.x + shape.model.width * 0.5
-        cy = shape.model.y + shape.model.height * 0.5
-        shape.model.width = new_w
-        shape.model.height = new_h
-        shape.model.x = cx - new_w * 0.5
-        shape.model.y = cy - new_h * 0.5
-        shape.model.data["text_ref_w"] = new_w
-        shape.model.data["text_ref_h"] = new_h
-        shape.sync_from_model()
-        self.board_scene.update_connectors_for(shape.item_id)
-        self._reposition_inline_editor()
+        if isinstance(item, TextBoxItem):
+            # Auto-expand (or shrink) bounding box tightly anchored at top-left (x, y)
+            fit_w, fit_h = compute_textbox_autofit_size(text, item._text_font())
+            item.model.width = fit_w
+            item.model.height = fit_h
+            item.sync_from_model()
+            self.board_scene.update_connectors_for(item.item_id)
+            self._reposition_inline_editor()
+        elif isinstance(item, ShapeGraphicsItem):
+            base_fs = int(item.model.data.get("font_size", 14))
+            stype = str(item.model.data.get("shape_type", "rect"))
+            new_w, new_h = compute_shape_autofit_size(
+                text,
+                base_fs,
+                self._inline_origin_w,
+                self._inline_origin_h,
+                stype,
+            )
+            cx = item.model.x + item.model.width * 0.5
+            cy = item.model.y + item.model.height * 0.5
+            item.model.width = new_w
+            item.model.height = new_h
+            item.model.x = cx - new_w * 0.5
+            item.model.y = cy - new_h * 0.5
+            item.model.data["text_ref_w"] = new_w
+            item.model.data["text_ref_h"] = new_h
+            item.sync_from_model()
+            self.board_scene.update_connectors_for(item.item_id)
+            self._reposition_inline_editor()
+        elif isinstance(item, StickyNoteItem):
+            fs = int(item.model.data.get("font_size", 14))
+            item.model.height = compute_sticky_autofit_height(
+                text, fs, item.model.width, min_h=max(180.0, self._inline_origin_h)
+            )
+            item.sync_from_model()
+            self.board_scene.update_connectors_for(item.item_id)
+            self._reposition_inline_editor()
+        elif isinstance(item, CalloutGraphicsItem):
+            fs = int(item.model.data.get("font_size", 12))
+            bw, bh = compute_callout_autofit_size(text, fs)
+            item.model.data["box_w"] = bw
+            item.model.data["box_h"] = bh
+            item.sync_from_model()
+            self._reposition_inline_editor()
 
     def eventFilter(self, obj, event) -> bool:
         editor = getattr(self, "_inline_editor", None)
         if editor is not None and obj is editor:
             if event.type() == QEvent.Type.KeyPress:
                 if event.key() == Qt.Key.Key_Escape:
-                    self.commit_inline_shape_edit(cancel=False)
+                    self.commit_inline_text_edit(cancel=False)
                     return True
                 if (
                     event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
                     and (event.modifiers() & Qt.KeyboardModifier.ControlModifier)
                 ):
-                    self.commit_inline_shape_edit(cancel=False)
+                    self.commit_inline_text_edit(cancel=False)
                     return True
             elif event.type() == QEvent.Type.FocusOut:
-                self.commit_inline_shape_edit(cancel=False)
+                self.commit_inline_text_edit(cancel=False)
                 return False
         return super().eventFilter(obj, event)
 
     def commit_inline_shape_edit(self, cancel: bool = False) -> None:
+        """Backward-compatible wrapper for committing inline edits."""
+        self.commit_inline_text_edit(cancel=cancel)
+
+    def commit_inline_text_edit(self, cancel: bool = False) -> None:
         editor = self._inline_editor
-        shape = self._inline_shape
+        item = self._inline_item
         before = self._inline_before
-        if editor is None or shape is None:
+        is_new = self._inline_is_new
+        if editor is None or item is None:
             return
         self._inline_editor = None
-        self._inline_shape = None
+        self._inline_item = None
         self._inline_before = None
+        self._inline_is_new = False
 
         try:
             editor.removeEventFilter(self)
@@ -1170,23 +1298,55 @@ class InfiniteCanvasView(QGraphicsView):
             pass
         final_text = editor.toPlainText()
         editor.hide()
+        editor.setParent(None)
         editor.deleteLater()
 
-        shape._inline_editing = False
-        if cancel and before is not None:
-            shape.model = copy.deepcopy(before)
-            shape.sync_from_model()
-            self.board_scene.update_connectors_for(shape.item_id)
+        item._inline_editing = False
+        if cancel:
+            if is_new and isinstance(item, TextBoxItem):
+                if self.board_scene.undo_stack.canUndo() and self.board_scene.undo_stack.undoText() == "Add Text":
+                    self.board_scene.undo_stack.undo()
+                else:
+                    self.board_scene.apply_item_delete(item.item_id)
+                return
+            if before is not None:
+                item.model = copy.deepcopy(before)
+                item.sync_from_model()
+                self.board_scene.update_connectors_for(item.item_id)
             return
 
-        shape.model.data["text"] = final_text
-        if final_text.strip():
-            shape.model.data["text_ref_w"] = float(shape.model.width)
-            shape.model.data["text_ref_h"] = float(shape.model.height)
-        shape.sync_from_model()
-        self.board_scene.update_connectors_for(shape.item_id)
-        if before is not None and before.to_dict() != shape.model.to_dict():
-            self.board_scene.push_modify_command([before], [copy.deepcopy(shape.model)], "Edit Shape Text")
+        # Discard brand-new empty TextBox cleanly so invisible ghost text boxes aren't left behind
+        if is_new and isinstance(item, TextBoxItem) and not final_text.strip():
+            if self.board_scene.undo_stack.canUndo() and self.board_scene.undo_stack.undoText() == "Add Text":
+                self.board_scene.undo_stack.undo()
+            else:
+                self.board_scene.apply_item_delete(item.item_id)
+            return
+
+        item.model.data["text"] = final_text
+        if isinstance(item, TextBoxItem):
+            fit_w, fit_h = compute_textbox_autofit_size(final_text, item._text_font())
+            item.model.width = fit_w
+            item.model.height = fit_h
+        elif isinstance(item, ShapeGraphicsItem) and final_text.strip():
+            item.model.data["text_ref_w"] = float(item.model.width)
+            item.model.data["text_ref_h"] = float(item.model.height)
+        elif isinstance(item, CalloutGraphicsItem):
+            bw, bh = compute_callout_autofit_size(final_text, int(item.model.data.get("font_size", 12)))
+            item.model.data["box_w"] = bw
+            item.model.data["box_h"] = bh
+
+        item.sync_from_model()
+        self.board_scene.update_connectors_for(item.item_id)
+
+        cmd_label = {
+            "text": "Edit Text",
+            "sticky": "Edit Sticky Note",
+            "callout": "Edit Callout",
+            "shape": "Edit Shape Text",
+        }.get(item.model.kind, "Edit Text")
+        if before is not None and before.to_dict() != item.model.to_dict():
+            self.board_scene.push_modify_command([before], [copy.deepcopy(item.model)], cmd_label)
 
     # ------------------------------------------------------------------
     # Mindmap Quick-Connect Drag (4 Cardinal Ports: Top/Left/Bottom/Right)
