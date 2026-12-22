@@ -6,6 +6,8 @@ import hashlib
 import http.server
 import json
 import socketserver
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -16,10 +18,15 @@ from archboard.config import AppSettings
 from archboard.core.updater import (
     AppUpdateController,
     ReleaseInfo,
+    _clean_relaunch_env,
+    build_windows_updater_ps1,
     build_windows_updater_script,
+    can_overwrite_exe,
     cleanup_old_update_artifacts,
     compute_file_sha256,
+    default_update_staging_dir,
     is_update_available,
+    launch_windows_self_update,
     parse_release_manifest,
     parse_version_tuple,
 )
@@ -94,15 +101,18 @@ def test_parse_manifest_and_cleanup_artifacts(tmp_path: Path) -> None:
 
     fake_exe = tmp_path / "ArchBoard.exe"
     fake_exe.write_bytes(b"exe")
+    assert can_overwrite_exe(fake_exe) is True
     bak = tmp_path / "ArchBoard.exe.bak"
+    old = tmp_path / "ArchBoard.exe.old"
     part = tmp_path / "ArchBoard_update.exe.part"
     staged = tmp_path / "ArchBoard_update.exe"
-    for f in (bak, part, staged):
+    for f in (bak, old, part, staged):
         f.write_bytes(b"old")
 
     cleanup_old_update_artifacts(fake_exe)
     assert fake_exe.exists()
     assert not bak.exists()
+    assert not old.exists()
     assert not part.exists()
     assert not staged.exists()
 
@@ -114,12 +124,89 @@ def test_windows_updater_script_has_rollback_and_restart() -> None:
         pid=4321,
     )
     assert 'set "PID=4321"' in script
+    assert "timeout /t" not in script
+    assert "ping -n 2 127.0.0.1" in script
     assert 'set "CUR=C:\\Tools\\ArchBoard.exe"' in script
     assert 'move /y "%CUR%" "%BAK%"' in script
     assert 'move /y "%NEW%" "%CUR%"' in script
     assert 'move /y "%BAK%" "%CUR%"' in script  # rollback on failure
     assert 'start "" "%CUR%"' in script
     assert 'del /f /q "%~f0"' in script
+
+    ps1 = build_windows_updater_ps1(
+        Path(r"C:\Users\Nhân\OneDrive - Arch (Private) Limited\Desktop\ArchBoard.exe"),
+        Path(r"C:\Temp\ArchBoardUpdate\ArchBoard_update.exe"),
+        pid=4321,
+        parent_pid=4300,
+    )
+    assert "$ChildPid = 4321" in ps1
+    assert "$ParentPid = 4300" in ps1
+    assert "OneDrive - Arch (Private) Limited" in ps1
+    assert "Start-Sleep -Milliseconds 500" in ps1
+    assert "Start-Process -FilePath $Cur" in ps1
+
+    dirty_env = {
+        "PATH": r"C:\Temp\_MEI77777;C:\Windows\System32",
+        "_MEIPASS2": r"C:\Temp\_MEI77777",
+        "_PYI_APPLICATION_HOME_DIR": r"C:\Temp\_MEI77777",
+        "QT_PLUGIN_PATH": r"C:\Temp\_MEI77777\PySide6\plugins",
+        "USERNAME": "architect",
+    }
+    clean = _clean_relaunch_env(dirty_env)
+    assert "_MEIPASS2" not in clean
+    assert "_PYI_APPLICATION_HOME_DIR" not in clean
+    assert "QT_PLUGIN_PATH" not in clean
+    assert "_MEI77777" not in clean["PATH"]
+    assert "System32" in clean["PATH"]
+    assert default_update_staging_dir().name == "ArchBoardUpdate"
+
+
+def test_windows_live_self_replace_waits_for_pid_and_overwrites(tmp_path: Path) -> None:
+    """On Windows CI, run the real detached PowerShell self-updater on a OneDrive-style path."""
+    if sys.platform != "win32":
+        return
+
+    desktop_dir = tmp_path / "OneDrive - Công ty (Private) Limited" / "Desktop"
+    staging_dir = tmp_path / "Staging"
+    desktop_dir.mkdir(parents=True)
+    staging_dir.mkdir(parents=True)
+
+    cur_exe = desktop_dir / "ArchBoard.exe"
+    new_exe = staging_dir / "ArchBoard_update.exe"
+    old_bytes = b"OLD_ARCHBOARD_" + (b"A" * 4096)
+    new_bytes = b"NEW_ARCHBOARD_" + (b"B" * 8192)
+    cur_exe.write_bytes(old_bytes)
+    new_exe.write_bytes(new_bytes)
+
+    holder_code = "import sys, time; fh = open(sys.argv[1], 'r+b'); time.sleep(1.5); fh.close()"
+    holder = subprocess.Popen([sys.executable, "-c", holder_code, str(cur_exe)])
+    try:
+        script_path = launch_windows_self_update(
+            current_exe=cur_exe,
+            new_exe=new_exe,
+            pid=holder.pid,
+            parent_pid=0,
+            relaunch=False,
+        )
+        assert script_path.exists()
+
+        deadline = time.monotonic() + 25.0
+        replaced = False
+        while time.monotonic() < deadline:
+            try:
+                if cur_exe.exists() and cur_exe.read_bytes() == new_bytes and not new_exe.exists():
+                    replaced = True
+                    break
+            except OSError:
+                pass
+            time.sleep(0.25)
+
+        assert replaced, "Expected ArchBoard.exe to be overwritten and staged file deleted"
+        assert [p.name for p in desktop_dir.iterdir()] == ["ArchBoard.exe"]
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+        holder.wait(timeout=5)
 
 
 def test_updater_end_to_end_local_http_and_sha256_verification(tmp_path: Path) -> None:

@@ -35,6 +35,7 @@ from archboard.core.package_io import (
 from archboard.core.updater import (
     AppUpdateController,
     ReleaseInfo,
+    can_overwrite_exe,
     cleanup_old_update_artifacts,
     current_exe_path,
     launch_windows_self_update,
@@ -736,19 +737,33 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def apply_staged_update(self, staged_exe_path: str) -> None:
-        """Flush all open boards & settings, launch Windows EXE swapper, and quit cleanly."""
+        """Verify write access, flush boards & settings, launch Windows EXE swapper, and quit cleanly."""
+        exe = current_exe_path()
+        if exe is not None and sys.platform == "win32" and not can_overwrite_exe(exe):
+            QMessageBox.warning(
+                self,
+                "Folder Permission Required",
+                f"Cannot overwrite '{exe.name}' directly in:\n{exe.parent}\n\n"
+                "Please move ArchBoard.exe to Desktop or Documents (writable folder), "
+                f"or replace it manually using the verified update file:\n{staged_exe_path}",
+            )
+            return
+
         for i in range(1, self.tabs.count()):
             w = self.tabs.widget(i)
             if isinstance(w, BoardTab):
                 w.cleanup_before_close()
         self.settings.save()
-        exe = current_exe_path()
         if exe is not None and sys.platform == "win32":
-            launch_windows_self_update(exe, Path(staged_exe_path))
             self.updater.shutdown()
-            app = QApplication.instance()
-            if app is not None:
-                app.quit()
+            launch_windows_self_update(exe, Path(staged_exe_path))
+            QTimer.singleShot(50, self._quit_for_update)
+
+    def _quit_for_update(self) -> None:
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     # ------------------------------------------------------------------
     # Settings, Theme, Language & Shutdown
