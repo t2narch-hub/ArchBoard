@@ -357,12 +357,20 @@ def _draw_item_to_pdf_page(
                 tcol = (0.97, 0.98, 0.99)
             else:
                 tcol = (0.06, 0.09, 0.16)
+            from archboard.canvas.items import resolve_text_align
+
+            align_name, _ = resolve_text_align(item)
+            pdf_align = {
+                "left": fitz.TEXT_ALIGN_LEFT,
+                "center": fitz.TEXT_ALIGN_CENTER,
+                "right": fitz.TEXT_ALIGN_RIGHT,
+            }.get(align_name, fitz.TEXT_ALIGN_CENTER)
             page.insert_textbox(
                 tbox,
                 txt,
                 fontsize=max(6.5, fs_px * px_to_pt),
                 color=tcol,
-                align=fitz.TEXT_ALIGN_CENTER,
+                align=pdf_align,
             )
         return
 
@@ -432,6 +440,8 @@ def _draw_item_to_pdf_page(
         return
 
     if kind == "callout":
+        from archboard.canvas.items import resolve_text_align
+
         tp = d.get("target_pt", [item.x, item.y])
         bp = d.get("box_pt", [item.x + 120, item.y - 60])
         bw = float(d.get("box_w", 190))
@@ -450,15 +460,24 @@ def _draw_item_to_pdf_page(
         shape.draw_rect(box)
         shape.finish(color=scol, fill=fcol, width=1.3, stroke_opacity=opacity, fill_opacity=opacity)
         shape.commit()
+        align_name, _ = resolve_text_align(item)
+        pdf_align = {
+            "left": fitz.TEXT_ALIGN_LEFT,
+            "center": fitz.TEXT_ALIGN_CENTER,
+            "right": fitz.TEXT_ALIGN_RIGHT,
+        }.get(align_name, fitz.TEXT_ALIGN_LEFT)
         page.insert_textbox(
             fitz.Rect(box.x0 + 6, box.y0 + 4, box.x1 - 6, box.y1 - 4),
             d.get("text", ""),
             fontsize=max(7.0, float(d.get("font_size", 12)) * px_to_pt),
             color=tcol,
+            align=pdf_align,
         )
         return
 
     if kind == "sticky":
+        from archboard.canvas.items import resolve_text_align
+
         r = rect_to_pt(item.x, item.y, item.width, item.height)
         page.draw_rect(
             r,
@@ -468,21 +487,37 @@ def _draw_item_to_pdf_page(
             fill_opacity=opacity,
             stroke_opacity=opacity,
         )
+        align_name, _ = resolve_text_align(item)
+        pdf_align = {
+            "left": fitz.TEXT_ALIGN_LEFT,
+            "center": fitz.TEXT_ALIGN_CENTER,
+            "right": fitz.TEXT_ALIGN_RIGHT,
+        }.get(align_name, fitz.TEXT_ALIGN_LEFT)
         page.insert_textbox(
             fitz.Rect(r.x0 + 8, r.y0 + 10, r.x1 - 8, r.y1 - 8),
             d.get("text", ""),
             fontsize=max(8.0, float(d.get("font_size", 14)) * px_to_pt),
             color=_hex_to_rgb01(d.get("text_color", "#1E293B")),
+            align=pdf_align,
         )
         return
 
     if kind == "text":
+        from archboard.canvas.items import resolve_text_align
+
         r = rect_to_pt(item.x, item.y, item.width, item.height)
+        align_name, _ = resolve_text_align(item)
+        pdf_align = {
+            "left": fitz.TEXT_ALIGN_LEFT,
+            "center": fitz.TEXT_ALIGN_CENTER,
+            "right": fitz.TEXT_ALIGN_RIGHT,
+        }.get(align_name, fitz.TEXT_ALIGN_LEFT)
         page.insert_textbox(
             r,
             d.get("text", ""),
             fontsize=max(8.0, float(d.get("font_size", 18)) * px_to_pt),
             color=_hex_to_rgb01(d.get("color", "#0F172A")),
+            align=pdf_align,
         )
 
 

@@ -902,6 +902,35 @@ class BoardScene(QGraphicsScene):
         self.push_modify_command(before, after, f"Quick Align ({mode})")
         return True
 
+    def match_width_selected(self) -> bool:
+        """Set all selected unlocked resizable items to the maximum width while keeping each shape's current font size."""
+        from archboard.canvas.items import ShapeGraphicsItem
+
+        items = [
+            g for g in self.selected_board_items()
+            if not g.model.locked and g.supports_resize() and g.model.kind not in ("connector", "stroke", "callout")
+        ]
+        if len(items) < 2:
+            return False
+
+        target_w = max(float(g.model.width) for g in items)
+        before = [copy.deepcopy(g.model) for g in items]
+        after: list[BoardItem] = []
+        for g in items:
+            m = copy.deepcopy(g.model)
+            if isinstance(g, ShapeGraphicsItem) and g.supports_text():
+                eff_fs = g._adaptive_font()[0].pointSize()
+                m.data["font_size"] = int(eff_fs)
+                m.data["text_ref_w"] = float(target_w)
+                m.data["text_ref_h"] = float(m.height)
+            m.width = float(target_w)
+            after.append(m)
+
+        if all(b.to_dict() == a.to_dict() for b, a in zip(before, after)):
+            return False
+        self.push_modify_command(before, after, "Match Width")
+        return True
+
     def _mindmap_selection_graph(
         self,
     ) -> tuple[dict[str, BaseBoardGraphicsItem], list[ConnectorGraphicsItem]]:

@@ -302,6 +302,30 @@ class ContextSelectionBar(QFrame):
         self.font_stepper.valueChanged.connect(self._change_font_size)
         lay.addWidget(self.font_stepper)
 
+        # Text horizontal alignment buttons (Left / Center / Right)
+        self._text_align_group = QButtonGroup(self)
+        self._text_align_group.setExclusive(True)
+        self._text_align_btns: dict[str, QToolButton] = {}
+        for align_key, ico_name, tr_key in (
+            ("left", "text_align_left", "ctx.text_align_left"),
+            ("center", "text_align_center", "ctx.text_align_center"),
+            ("right", "text_align_right", "ctx.text_align_right"),
+        ):
+            abtn = QToolButton()
+            abtn.setCheckable(True)
+            abtn.setCursor(Qt.CursorShape.PointingHandCursor)
+            abtn.setFixedSize(34, 34)
+            abtn.setIcon(make_tool_icon(ico_name, dark_mode=dark_mode, size=18))
+            abtn.setIconSize(QSize(18, 18))
+            abtn.setToolTip(tr(tr_key))
+            abtn.clicked.connect(lambda checked=False, a=align_key: self._change_text_align(a))
+            self._text_align_group.addButton(abtn)
+            self._text_align_btns[align_key] = abtn
+            lay.addWidget(abtn)
+        self.btn_text_left = self._text_align_btns["left"]
+        self.btn_text_center = self._text_align_btns["center"]
+        self.btn_text_right = self._text_align_btns["right"]
+
         # Quick Align menu button (visible when >= 2 non-connector objects are selected)
         dropdown_btn_qss = (
             "QToolButton { padding-left: 10px; padding-right: 22px; }"
@@ -336,6 +360,12 @@ class ContextSelectionBar(QFrame):
             )
             act.triggered.connect(lambda checked=False, m=mode: self._run_quick_align(m))
             self._align_actions.append((mode, ico, key, act))
+        self._align_menu.addSeparator()
+        self._act_match_width = self._align_menu.addAction(
+            make_tool_icon("match_width", dark_mode=dark_mode, size=18),
+            tr("ctx.match_width"),
+        )
+        self._act_match_width.triggered.connect(self._run_match_width)
         _style_popup_menu(self._align_menu, dark_mode)
         self.btn_quick_align.setMenu(self._align_menu)
         self.btn_quick_align.setVisible(False)
@@ -450,9 +480,16 @@ class ContextSelectionBar(QFrame):
         for d in self._dividers:
             d.setStyleSheet(f"background-color: {div_col}; border: none;")
         self.font_stepper.refresh_theme(dark_mode)
+        for align_key, ico_name in (
+            ("left", "text_align_left"),
+            ("center", "text_align_center"),
+            ("right", "text_align_right"),
+        ):
+            self._text_align_btns[align_key].setIcon(make_tool_icon(ico_name, dark_mode=dark_mode, size=18))
         self.btn_quick_align.setIcon(make_tool_icon("align_quick", dark_mode=dark_mode, size=18))
         for _mode, ico, _key, act in self._align_actions:
             act.setIcon(make_tool_icon(ico, dark_mode=dark_mode, size=18))
+        self._act_match_width.setIcon(make_tool_icon("match_width", dark_mode=dark_mode, size=18))
         _style_popup_menu(self._align_menu, dark_mode)
         self.btn_arrange_mindmap.setIcon(make_tool_icon("mindmap", dark_mode=dark_mode, size=18))
         self._act_mindmap_lr.setIcon(make_tool_icon("mindmap_lr", dark_mode=dark_mode, size=18))
@@ -472,9 +509,13 @@ class ContextSelectionBar(QFrame):
     def retranslate(self) -> None:
         self.btn_color.setText(tr("ctx.color"))
         self.btn_fill.setText(tr("ctx.fill"))
+        self.btn_text_left.setToolTip(tr("ctx.text_align_left"))
+        self.btn_text_center.setToolTip(tr("ctx.text_align_center"))
+        self.btn_text_right.setToolTip(tr("ctx.text_align_right"))
         self.btn_quick_align.setText(tr("ctx.quick_align"))
         for _mode, _ico, key, act in self._align_actions:
             act.setText(tr(key))
+        self._act_match_width.setText(tr("ctx.match_width"))
         self.btn_arrange_mindmap.setText(tr("ctx.arrange_mindmap"))
         self._act_mindmap_lr.setText(tr("ctx.mindmap_lr"))
         self._act_mindmap_tb.setText(tr("ctx.mindmap_tb"))
@@ -489,6 +530,8 @@ class ContextSelectionBar(QFrame):
         self.btn_del.setToolTip(tr("ctx.delete"))
 
     def update_for_selection(self, items: list[BaseBoardGraphicsItem]) -> None:
+        from archboard.canvas.items import resolve_text_align
+
         self._items = items
         if not items:
             self._selection_urls = []
@@ -500,10 +543,12 @@ class ContextSelectionBar(QFrame):
 
         has_color = bool(kinds & {"stroke", "shape", "connector", "revcloud", "callout", "text", "sticky", "frame"})
         has_fill = bool(kinds & {"shape", "revcloud", "callout", "sticky", "frame"})
-        has_font = bool(kinds & {"sticky", "text", "callout"}) or any(
-            g.model.kind == "shape" and g.model.data.get("shape_type") in ("rect", "ellipse")
-            for g in items
-        )
+        text_bearing = [
+            g for g in items
+            if g.model.kind in ("sticky", "text", "callout")
+            or (g.model.kind == "shape" and g.model.data.get("shape_type") in ("rect", "ellipse"))
+        ]
+        has_font = bool(text_bearing)
         has_crop = len(items) == 1 and first.supports_crop()
         has_rot = any(g.supports_rotate() for g in items)
         alignable_count = sum(1 for g in items if not g.model.locked and g.model.kind != "connector")
@@ -521,6 +566,8 @@ class ContextSelectionBar(QFrame):
         self.btn_color.setVisible(has_color)
         self.btn_fill.setVisible(has_fill)
         self.font_stepper.setVisible(has_font)
+        for abtn in self._text_align_btns.values():
+            abtn.setVisible(has_font)
         self.btn_quick_align.setVisible(alignable_count >= 2)
         self.btn_arrange_mindmap.setVisible(has_mindmap)
         self.btn_open_link.setVisible(bool(urls))
@@ -548,14 +595,47 @@ class ContextSelectionBar(QFrame):
         self._opacity_before = [copy.deepcopy(g.model) for g in items]
 
         if has_font:
+            ref_t = text_bearing[0]
             self.font_stepper.blockSignals(True)
-            self.font_stepper.setValue(int(first.model.data.get("font_size", 14 if first.model.kind == "shape" else 16)))
+            self.font_stepper.setValue(int(ref_t.model.data.get("font_size", 14 if ref_t.model.kind == "shape" else 16)))
             self.font_stepper.blockSignals(False)
+            cur_align, _ = resolve_text_align(ref_t.model)
+            for ak, abtn in self._text_align_btns.items():
+                abtn.blockSignals(True)
+                abtn.setChecked(ak == cur_align)
+                abtn.blockSignals(False)
 
         self.adjustSize()
 
     def _run_quick_align(self, mode: str) -> None:
         self.board_scene.quick_align_selected(mode)
+
+    def _run_match_width(self) -> None:
+        self.board_scene.match_width_selected()
+
+    def _change_text_align(self, align_mode: str) -> None:
+        if not self._items or align_mode not in ("left", "center", "right"):
+            return
+        targets = [
+            g for g in self._items
+            if not g.model.locked
+            and (
+                g.model.kind in ("sticky", "text", "callout")
+                or (g.model.kind == "shape" and g.model.data.get("shape_type") in ("rect", "ellipse"))
+            )
+        ]
+        if not targets:
+            return
+        before = [copy.deepcopy(g.model) for g in targets]
+        after = []
+        for g in targets:
+            m = copy.deepcopy(g.model)
+            m.data["text_align"] = align_mode
+            if m.kind == "text":
+                m.data["align"] = align_mode
+            after.append(m)
+        if any(b.to_dict() != a.to_dict() for b, a in zip(before, after)):
+            self.board_scene.push_modify_command(before, after, f"Text Align ({align_mode})")
 
     def _run_arrange_mindmap(self, direction: str) -> None:
         self.board_scene.quick_arrange_mindmap(direction)

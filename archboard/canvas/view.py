@@ -1096,26 +1096,30 @@ class InfiniteCanvasView(QGraphicsView):
         editor.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         editor.document().setDocumentMargin(0.0)
 
+        from archboard.canvas.items import resolve_text_align
+
+        _, qt_align = resolve_text_align(item.model)
         if isinstance(item, TextBoxItem):
             editor.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
-            editor.setAlignment(Qt.AlignmentFlag.AlignLeft)
             text_col = QColor(item.model.data.get("color", "#0F172A"))
             pad_css = "0px"
         elif isinstance(item, ShapeGraphicsItem):
             editor.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
-            editor.setAlignment(Qt.AlignmentFlag.AlignCenter)
             text_col, _ = item._effective_text_colors()
             pad_css = "2px"
         elif isinstance(item, StickyNoteItem):
             editor.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
-            editor.setAlignment(Qt.AlignmentFlag.AlignLeft)
             text_col = QColor(item.model.data.get("text_color", "#1E293B"))
             pad_css = "0px"
         else:  # CalloutGraphicsItem
             editor.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
-            editor.setAlignment(Qt.AlignmentFlag.AlignLeft)
             text_col = QColor(item.model.data.get("text_color", "#0F172A"))
             pad_css = "0px"
+
+        doc_opt = editor.document().defaultTextOption()
+        doc_opt.setAlignment(qt_align)
+        editor.document().setDefaultTextOption(doc_opt)
+        editor.setAlignment(qt_align)
 
         editor.setStyleSheet(
             f"QTextEdit {{"
@@ -1129,8 +1133,12 @@ class InfiniteCanvasView(QGraphicsView):
         )
         initial_text = str(item.model.data.get("text", ""))
         editor.setPlainText(initial_text)
-        if initial_text:
-            editor.selectAll()
+        editor.selectAll()
+        editor.setAlignment(qt_align)
+        if not initial_text:
+            cursor = editor.textCursor()
+            cursor.clearSelection()
+            editor.setTextCursor(cursor)
         editor.textChanged.connect(self._on_inline_text_changed)
         editor.installEventFilter(self)
 

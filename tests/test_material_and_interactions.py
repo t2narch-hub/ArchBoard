@@ -777,4 +777,244 @@ def test_shape_manual_font_size_stays_fixed_and_refits_frame_on_resize(qapp, tmp
     qapp.processEvents()
 
 
+def test_connector_stays_glued_during_multiselect_drag_and_ctrl_dup(qapp, tmp_path: Path):
+    """Multi-selecting nodes + connectors must NOT double-translate connectors while dragging."""
+    from archboard.canvas.items import ConnectorGraphicsItem
+
+    board_dir, doc = create_board_package(tmp_path, "Connector Drag Test")
+    scene = BoardScene(doc, board_dir)
+
+    parent = BoardItem(id="n_parent", kind="shape", x=100.0, y=200.0, width=120.0, height=60.0, data={"shape_type": "rect", "text": "CADFlow"})
+    child = BoardItem(id="n_child", kind="shape", x=340.0, y=180.0, width=220.0, height=60.0, data={"shape_type": "rect", "text": "Child"})
+    conn = BoardItem(
+        id="c_link",
+        kind="connector",
+        x=0.0,
+        y=0.0,
+        width=10.0,
+        height=10.0,
+        data={
+            "start_item_id": "n_parent",
+            "end_item_id": "n_child",
+            "start_port": "right",
+            "end_port": "left",
+            "start_pt": [220.0, 230.0],
+            "end_pt": [340.0, 210.0],
+            "curved": True,
+        },
+    )
+    free_conn = BoardItem(
+        id="c_free",
+        kind="connector",
+        x=0.0,
+        y=0.0,
+        width=10.0,
+        height=10.0,
+        data={
+            "start_item_id": "",
+            "end_item_id": "",
+            "start_pt": [10.0, 20.0],
+            "end_pt": [90.0, 60.0],
+        },
+    )
+    scene.push_add_command([parent, child, conn, free_conn], "Setup Mindmap")
+
+    g_parent = scene.graphics_items["n_parent"]
+    g_child = scene.graphics_items["n_child"]
+    g_conn = scene.graphics_items["c_link"]
+    g_free = scene.graphics_items["c_free"]
+    assert isinstance(g_conn, ConnectorGraphicsItem)
+
+    # Select parent + child + anchored connector together (marquee-select-all scenario)
+    g_parent.setSelected(True)
+    g_child.setSelected(True)
+    g_conn.setSelected(True)
+    g_parent._capture_drag_group()
+    moving_ids = {g.item_id for g, _, _ in g_parent._drag_group}
+    g_parent._apply_aligned_drag(g_parent._drag_group, QPointF(140.0, 90.0), moving_ids, alt_free=True)
+
+    # Connector must remain pinned at scene origin (0, 0) and endpoints must stay pixel-locked to moved ports!
+    assert g_conn.pos() == QPointF(0.0, 0.0)
+    assert abs(g_parent.model.x - 240.0) < 1e-4 and abs(g_parent.model.y - 290.0) < 1e-4
+    assert abs(g_child.model.x - 480.0) < 1e-4 and abs(g_child.model.y - 270.0) < 1e-4
+    assert abs(g_conn.model.data["start_pt"][0] - (240.0 + 120.0)) < 1e-4
+    assert abs(g_conn.model.data["start_pt"][1] - (290.0 + 30.0)) < 1e-4
+    assert abs(g_conn.model.data["end_pt"][0] - 480.0) < 1e-4
+    assert abs(g_conn.model.data["end_pt"][1] - (270.0 + 30.0)) < 1e-4
+
+    # Standalone unanchored connector also translates cleanly while keeping pos=(0,0)
+    scene.clearSelection()
+    g_free.setSelected(True)
+    g_free._capture_drag_group()
+    g_free._apply_aligned_drag(g_free._drag_group, QPointF(50.0, -10.0), {g_free.item_id}, alt_free=True)
+    assert g_free.pos() == QPointF(0.0, 0.0)
+    assert abs(g_free.model.data["start_pt"][0] - 60.0) < 1e-4
+    assert abs(g_free.model.data["start_pt"][1] - 10.0) < 1e-4
+    assert abs(g_free.model.data["end_pt"][0] - 140.0) < 1e-4
+    assert abs(g_free.model.data["end_pt"][1] - 50.0) < 1e-4
+
+    # Ctrl+Drag duplicate of connected mindmap remaps start_item_id/end_item_id to cloned nodes
+    g_parent._ctrl_dup_sources = [g_parent.model.clone(), g_child.model.clone(), g_conn.model.clone()]
+    g_parent._spawn_ctrl_duplicates()
+    cloned_items = [g.model for g, _, _ in g_parent._ctrl_dup_active]
+    cloned_shapes = [m for m in cloned_items if m.kind == "shape"]
+    cloned_conns = [m for m in cloned_items if m.kind == "connector"]
+    assert len(cloned_shapes) == 2 and len(cloned_conns) == 1
+    assert cloned_conns[0].data["start_item_id"] in {m.id for m in cloned_shapes}
+    assert cloned_conns[0].data["end_item_id"] in {m.id for m in cloned_shapes}
+    assert cloned_conns[0].data["start_item_id"] != "n_parent"
+    for g, _, _ in g_parent._ctrl_dup_active:
+        scene.removeItem(g)
+
+
+def test_shift_geometry_resize_and_match_width(qapp, tmp_path: Path):
+    """Holding Shift while resizing a Shape resizes geometry only (keeps font size fixed), and Match Width aligns boxes."""
+    from PySide6.QtCore import Qt
+
+    from archboard.canvas.items import ShapeGraphicsItem
+
+    board_dir, doc = create_board_package(tmp_path, "Shift Geometry Resize Test")
+    scene = BoardScene(doc, board_dir)
+
+    s1 = BoardItem(
+        id="s1",
+        kind="shape",
+        x=100.0,
+        y=100.0,
+        width=200.0,
+        height=70.0,
+        data={"shape_type": "rect", "text": "Short label", "font_size": 14, "text_ref_w": 200.0, "text_ref_h": 70.0},
+    )
+    s2 = BoardItem(
+        id="s2",
+        kind="shape",
+        x=100.0,
+        y=220.0,
+        width=420.0,
+        height=70.0,
+        data={"shape_type": "rect", "text": "Much longer description line", "font_size": 14, "text_ref_w": 420.0, "text_ref_h": 70.0},
+    )
+    scene.push_add_command([s1, s2], "Add Shapes")
+
+    g1 = scene.graphics_items["s1"]
+    g2 = scene.graphics_items["s2"]
+    assert isinstance(g1, ShapeGraphicsItem)
+
+    class _FakeMoveEvent:
+        def __init__(self, scene_pt: QPointF, mods: Qt.KeyboardModifier):
+            self._pt = scene_pt
+            self._mods = mods
+
+        def scenePos(self) -> QPointF:
+            return self._pt
+
+        def modifiers(self) -> Qt.KeyboardModifier:
+            return self._mods
+
+    # 1. Normal adaptive scale grows font size proportionally when scaling shape up
+    g1._active_handle = "br"
+    g1._drag_start_scene = QPointF(300.0, 170.0)
+    g1._before_snapshot = g1.model.clone()
+    g1._resize_start_eff_fs = g1._adaptive_font()[0].pointSize()
+    g1._handle_transform_drag(_FakeMoveEvent(QPointF(420.0, 230.0), Qt.KeyboardModifier.NoModifier))
+    adaptive_fs = g1._adaptive_font()[0].pointSize()
+    assert adaptive_fs > 14
+
+    # 2. Shift+Drag resize after adaptive scaling keeps current effective font size FIXED while widening geometry!
+    g1._active_handle = "mr"
+    g1._drag_start_scene = QPointF(g1.model.x + g1.model.width, g1.model.y + g1.model.height * 0.5)
+    g1._before_snapshot = g1.model.clone()
+    g1._resize_start_eff_fs = adaptive_fs
+    g1._handle_transform_drag(
+        _FakeMoveEvent(QPointF(g1.model.x + g1.model.width + 160.0, g1.model.y + g1.model.height * 0.5), Qt.KeyboardModifier.ShiftModifier)
+    )
+    assert g1.model.width > 450.0
+    assert g1._adaptive_font()[0].pointSize() == adaptive_fs
+    assert abs(float(g1.model.data["text_ref_w"]) - g1.model.width) < 1e-4
+    assert g1._resize_geometry_only is True
+    g1._active_handle = None
+    g1._before_snapshot = None
+    g1._resize_start_eff_fs = None
+    g1._resize_geometry_only = False
+
+    # 3. Match Width on multi-select sets both shapes to max width without inflating font size, and supports Undo
+    g1.model.width = 220.0
+    g1.model.height = 70.0
+    g1.model.data["font_size"] = 14
+    g1.model.data["text_ref_w"] = 220.0
+    g1.model.data["text_ref_h"] = 70.0
+    g1.sync_from_model()
+
+    g1.setSelected(True)
+    g2.setSelected(True)
+    assert scene.match_width_selected() is True
+    assert abs(g1.model.width - 420.0) < 1e-4
+    assert abs(g2.model.width - 420.0) < 1e-4
+    assert g1._adaptive_font()[0].pointSize() == 14
+
+    scene.undo_stack.undo()
+    assert abs(g1.model.width - 220.0) < 1e-4
+
+
+def test_text_alignment_left_center_right_toolbar_inline_and_pdf(qapp, tmp_path: Path):
+    """Text alignment supports Left/Center/Right across Shapes (default Center), TextBox, Sticky, Callout, inline editor & PDF."""
+    from PySide6.QtCore import Qt
+
+    from archboard.canvas.items import resolve_text_align
+    from archboard.canvas.view import InfiniteCanvasView
+    from archboard.export.exporter import export_to_vector_pdf, resolve_export_regions
+    from archboard.ui.toolbars import ContextSelectionBar
+
+    board_dir, doc = create_board_package(tmp_path, "Text Align Test")
+    scene = BoardScene(doc, board_dir)
+    view = InfiniteCanvasView(scene)
+    view.resize(900, 600)
+
+    shape = BoardItem(
+        id="sh1",
+        kind="shape",
+        x=100.0,
+        y=100.0,
+        width=300.0,
+        height=90.0,
+        data={"shape_type": "rect", "text": "Line 1\nLonger line 2", "font_size": 14, "text_ref_w": 300.0, "text_ref_h": 90.0},
+    )
+    tbox = BoardItem(id="tb1", kind="text", x=100.0, y=240.0, width=240.0, height=60.0, data={"text": "Header\nSub", "font_size": 16})
+    scene.push_add_command([shape, tbox], "Add Text Items")
+
+    g_shape = scene.graphics_items["sh1"]
+    g_tbox = scene.graphics_items["tb1"]
+
+    # Defaults: Shape = center, TextBox = left
+    assert resolve_text_align(g_shape.model)[0] == "center"
+    assert resolve_text_align(g_tbox.model)[0] == "left"
+
+    ctx = ContextSelectionBar(scene, dark_mode=False)
+    ctx.update_for_selection([g_shape])
+    assert ctx.btn_text_left.isVisibleTo(ctx)
+    assert ctx.btn_text_center.isChecked() is True
+    assert ctx.btn_text_left.isChecked() is False
+
+    # Switch shape text alignment to Left -> Undo restores Center -> switch to Right
+    ctx.btn_text_left.click()
+    assert resolve_text_align(g_shape.model)[0] == "left"
+    scene.undo_stack.undo()
+    assert resolve_text_align(g_shape.model)[0] == "center"
+    ctx.btn_text_right.click()
+    assert resolve_text_align(g_shape.model)[0] == "right"
+
+    # Inline editor honors text alignment
+    view.start_inline_text_edit(g_shape)
+    assert view._inline_editor is not None
+    assert bool(view._inline_editor.alignment() & Qt.AlignmentFlag.AlignRight)
+    view.commit_inline_text_edit()
+
+    # Vector PDF export succeeds with aligned text items
+    out_pdf = tmp_path / "aligned_export.pdf"
+    regions = resolve_export_regions(scene, "all")
+    export_to_vector_pdf(doc, scene.asset_store, out_pdf, regions=regions)
+    assert out_pdf.is_file() and out_pdf.stat().st_size > 100
+    view.close()
+    qapp.processEvents()
+
 

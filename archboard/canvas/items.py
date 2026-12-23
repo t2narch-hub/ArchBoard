@@ -77,6 +77,17 @@ def extract_urls(text: str) -> list[str]:
     return found
 
 
+def resolve_text_align(model: BoardItem) -> tuple[str, Qt.AlignmentFlag]:
+    """Return normalized ('left'|'center'|'right', Qt.AlignmentFlag) for any text-bearing item."""
+    default_val = "center" if model.kind == "shape" else "left"
+    raw = str(model.data.get("text_align") or model.data.get("align") or default_val).strip().lower()
+    if raw == "right":
+        return "right", Qt.AlignmentFlag.AlignRight
+    if raw == "center":
+        return "center", Qt.AlignmentFlag.AlignCenter
+    return "left", Qt.AlignmentFlag.AlignLeft
+
+
 def build_link_text_document(
     text: str,
     font: QFont,
@@ -117,7 +128,8 @@ def build_link_text_document(
 
     body_html = "".join(parts).replace("\n", "<br/>")
     tcol = text_color.name()
-    doc.setHtml(f'<div style="color:{tcol};">{body_html}</div>')
+    css_align = "center" if (align & Qt.AlignmentFlag.AlignHCenter) else ("right" if (align & Qt.AlignmentFlag.AlignRight) else "left")
+    doc.setHtml(f'<div style="color:{tcol}; text-align:{css_align};">{body_html}</div>')
     return doc
 
 
@@ -510,6 +522,8 @@ class BaseBoardGraphicsItem(QGraphicsObject):
         self._active_handle: str | None = None
         self._drag_start_scene: QPointF | None = None
         self._before_snapshot: BoardItem | None = None
+        self._resize_start_eff_fs: int | None = None
+        self._resize_geometry_only: bool = False
         self._frame_children_before: list[tuple[str, BoardItem, QPointF]] = []
         self._drag_group: list[tuple["BaseBoardGraphicsItem", BoardItem, QPointF]] = []
         self._ctrl_dup_armed: bool = False
@@ -679,16 +693,16 @@ class BaseBoardGraphicsItem(QGraphicsObject):
             self.setToolTip("")
         elif h in ("tl", "br"):
             self.setCursor(Qt.CursorShape.SizeFDiagCursor)
-            self.setToolTip("")
+            self.setToolTip("Drag to scale (Hold Shift: resize geometry only, keep font size)" if isinstance(self, ShapeGraphicsItem) and self.supports_text() else "")
         elif h in ("tr", "bl"):
             self.setCursor(Qt.CursorShape.SizeBDiagCursor)
-            self.setToolTip("")
+            self.setToolTip("Drag to scale (Hold Shift: resize geometry only, keep font size)" if isinstance(self, ShapeGraphicsItem) and self.supports_text() else "")
         elif h in ("tm", "bm"):
             self.setCursor(Qt.CursorShape.SizeVerCursor)
-            self.setToolTip("")
+            self.setToolTip("Drag to scale (Hold Shift: resize geometry only, keep font size)" if isinstance(self, ShapeGraphicsItem) and self.supports_text() else "")
         elif h in ("ml", "mr"):
             self.setCursor(Qt.CursorShape.SizeHorCursor)
-            self.setToolTip("")
+            self.setToolTip("Drag to scale (Hold Shift: resize geometry only, keep font size)" if isinstance(self, ShapeGraphicsItem) and self.supports_text() else "")
         else:
             url = self._url_at_local_pos(event.pos())
             if url:
@@ -737,6 +751,11 @@ class BaseBoardGraphicsItem(QGraphicsObject):
                 self._active_handle = h
                 self._drag_start_scene = event.scenePos()
                 self._before_snapshot = copy.deepcopy(self.model)
+                self._resize_geometry_only = False
+                if isinstance(self, ShapeGraphicsItem) and self.supports_text():
+                    self._resize_start_eff_fs = self._adaptive_font()[0].pointSize()
+                else:
+                    self._resize_start_eff_fs = None
                 event.accept()
                 return
 
@@ -791,6 +810,8 @@ class BaseBoardGraphicsItem(QGraphicsObject):
     def _spawn_ctrl_duplicates(self) -> None:
         base_z = self.board_scene.document.next_z_index()
         self._ctrl_dup_active = []
+        id_map: dict[str, str] = {}
+        clones: list[BoardItem] = []
         for idx, src_model in enumerate(self._ctrl_dup_sources):
             cloned = src_model.clone(new_uuid=True)
             cloned.locked = False
@@ -799,6 +820,18 @@ class BaseBoardGraphicsItem(QGraphicsObject):
                 if cloned.kind == "frame"
                 else base_z + idx * 0.1
             )
+            id_map[src_model.id] = cloned.id
+            clones.append(cloned)
+
+        # Preserve live mindmap connections when both endpoints were duplicated together
+        for src_model, cloned in zip(self._ctrl_dup_sources, clones):
+            if cloned.kind == "connector":
+                orig_s = str(src_model.data.get("start_item_id", ""))
+                orig_e = str(src_model.data.get("end_item_id", ""))
+                cloned.data["start_item_id"] = id_map.get(orig_s, "")
+                cloned.data["end_item_id"] = id_map.get(orig_e, "")
+
+        for cloned in clones:
             gitem = create_graphics_item(cloned, self.board_scene)
             self.board_scene.addItem(gitem)
             self._ctrl_dup_active.append((gitem, copy.deepcopy(cloned), gitem.pos()))
@@ -813,8 +846,11 @@ class BaseBoardGraphicsItem(QGraphicsObject):
         if not group:
             return
         dx, dy = delta.x(), delta.y()
+        non_conn_snaps = [snap for g, snap, _ in group if g.model.kind != "connector"]
+        snap_models = non_conn_snaps if non_conn_snaps else [snap for _, snap, _ in group]
+
         if not alt_free:
-            proposed = self._combined_bounding_rect([snap for _, snap, _ in group], dx, dy)
+            proposed = self._combined_bounding_rect(snap_models, dx, dy)
             snap_dx, snap_dy, guides = self.board_scene.compute_alignment_snap(
                 moving_ids, proposed, threshold=self._view_snap_threshold()
             )
@@ -824,8 +860,13 @@ class BaseBoardGraphicsItem(QGraphicsObject):
         else:
             self.board_scene.clear_alignment_guides()
 
+        # Pass 1: move all non-connector items (shapes, stickies, text, callouts, images, frames)
+        moved_non_conn_map: dict[str, BoardItem] = {}
+        connectors_in_group: list[tuple["BaseBoardGraphicsItem", BoardItem]] = []
         for gitem, snap, start_pos in group:
-            if gitem.model.kind == "callout":
+            if gitem.model.kind == "connector":
+                connectors_in_group.append((gitem, snap))
+            elif gitem.model.kind == "callout":
                 tp = snap.data.get("target_pt", [snap.x, snap.y])
                 bp = snap.data.get("box_pt", [snap.x + 120.0, snap.y - 70.0])
                 gitem.model.data["target_pt"] = [tp[0] + dx, tp[1] + dy]
@@ -833,8 +874,40 @@ class BaseBoardGraphicsItem(QGraphicsObject):
                 gitem.model.x = snap.x + dx
                 gitem.model.y = snap.y + dy
                 gitem.sync_from_model()
+                moved_non_conn_map[gitem.item_id] = gitem.model
             else:
                 gitem.setPos(start_pos.x() + dx, start_pos.y() + dy)
+                moved_non_conn_map[gitem.item_id] = gitem.model
+
+        # Pass 2: update selected connectors WITHOUT calling setPos(dx, dy) (prevents 2x detachment!)
+        for gitem, snap in connectors_in_group:
+            if gitem.pos().x() != 0.0 or gitem.pos().y() != 0.0:
+                gitem.setPos(0.0, 0.0)
+            s_id = str(gitem.model.data.get("start_item_id", ""))
+            e_id = str(gitem.model.data.get("end_item_id", ""))
+            s_port = str(gitem.model.data.get("start_port", ""))
+            e_port = str(gitem.model.data.get("end_port", ""))
+
+            # Start endpoint: follow anchored node if present, else translate free endpoint
+            s_model = moved_non_conn_map.get(s_id) or (self.board_scene.document.get_item(s_id) if s_id else None)
+            if s_model is not None and not s_model.deleted:
+                pt = cardinal_port_point_for_model(s_model, s_port)
+                gitem.model.data["start_pt"] = [pt.x(), pt.y()]
+            else:
+                sp = snap.data.get("start_pt", [snap.x, snap.y])
+                gitem.model.data["start_pt"] = [float(sp[0]) + dx, float(sp[1]) + dy]
+
+            # End endpoint: follow anchored node if present, else translate free endpoint
+            e_model = moved_non_conn_map.get(e_id) or (self.board_scene.document.get_item(e_id) if e_id else None)
+            if e_model is not None and not e_model.deleted:
+                pt = cardinal_port_point_for_model(e_model, e_port)
+                gitem.model.data["end_pt"] = [pt.x(), pt.y()]
+            else:
+                ep = snap.data.get("end_pt", [snap.x + 150.0, snap.y + 60.0])
+                gitem.model.data["end_pt"] = [float(ep[0]) + dx, float(ep[1]) + dy]
+
+            gitem.prepareGeometryChange()
+            gitem.update()
 
     def mouseMoveEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if self._active_handle is not None and self._before_snapshot is not None:
@@ -925,10 +998,11 @@ class BaseBoardGraphicsItem(QGraphicsObject):
 
         min_size = 24.0
         new_x, new_y, new_w, new_h = snap.x, snap.y, snap.width, snap.height
+        shift_held = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
         keep_aspect = (
             self.model.kind in ("image", "pdf_page")
             and h in ("tl", "tr", "bl", "br")
-            and not (event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            and not shift_held
         )
         aspect = snap.width / max(snap.height, 1.0)
 
@@ -1014,6 +1088,29 @@ class BaseBoardGraphicsItem(QGraphicsObject):
         self.model.y = new_y
         self.model.width = new_w
         self.model.height = new_h
+
+        # Shift+Drag on text-bearing Shapes = Geometry-only resize (keep current font size fixed, reflow only)
+        self._resize_geometry_only = shift_held
+        if isinstance(self, ShapeGraphicsItem) and self.supports_text():
+            if shift_held:
+                if self._resize_start_eff_fs is not None:
+                    self.model.data["font_size"] = self._resize_start_eff_fs
+                self.model.data["text_ref_w"] = float(new_w)
+                self.model.data["text_ref_h"] = float(new_h)
+            else:
+                if "font_size" in snap.data:
+                    self.model.data["font_size"] = snap.data["font_size"]
+                else:
+                    self.model.data.pop("font_size", None)
+                if "text_ref_w" in snap.data:
+                    self.model.data["text_ref_w"] = snap.data["text_ref_w"]
+                else:
+                    self.model.data.pop("text_ref_w", None)
+                if "text_ref_h" in snap.data:
+                    self.model.data["text_ref_h"] = snap.data["text_ref_h"]
+                else:
+                    self.model.data.pop("text_ref_h", None)
+
         self.sync_from_model()
         self.board_scene.update_connectors_for(self.item_id)
 
@@ -1031,10 +1128,13 @@ class BaseBoardGraphicsItem(QGraphicsObject):
         if self._active_handle is not None and self._before_snapshot is not None:
             handle = self._active_handle
             before = self._before_snapshot
+            geom_only = self._resize_geometry_only or bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
             self._active_handle = None
             self._before_snapshot = None
+            self._resize_start_eff_fs = None
+            self._resize_geometry_only = False
             self._drag_start_scene = None
-            if handle != "rotate":
+            if handle not in ("rot", "rotate") and not geom_only:
                 self._on_resize_finished(handle)
             after = copy.deepcopy(self.model)
             if before.to_dict() != after.to_dict():
@@ -1259,7 +1359,8 @@ class StickyNoteItem(BaseBoardGraphicsItem):
         if not text:
             return None
         font_size = int(self.model.data.get("font_size", 14))
-        return (text, self.content_rect().adjusted(14, 18, -14, -12), QFont("Segoe UI", font_size), Qt.AlignmentFlag.AlignLeft, False)
+        _, qt_align = resolve_text_align(self.model)
+        return (text, self.content_rect().adjusted(14, 18, -14, -12), QFont("Segoe UI", font_size), qt_align, False)
 
     def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if self.model.locked:
@@ -1313,19 +1414,20 @@ class StickyNoteItem(BaseBoardGraphicsItem):
             text_rect = r.adjusted(14, 18, -14, -12)
             text = self.model.data.get("text", "")
             font = QFont("Segoe UI", font_size)
+            _, qt_align = resolve_text_align(self.model)
             if not text:
                 muted = QColor(text_color)
                 muted.setAlpha(110)
                 painter.setPen(muted)
                 painter.setFont(font)
-                painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, "Double-click to edit...")
+                painter.drawText(text_rect, qt_align | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, "Double-click to edit...")
             elif extract_urls(text):
                 link_col = QColor("#60A5FA") if bg.lightness() < 120 else QColor("#0B57D0")
-                paint_rich_text(painter, text_rect, text, font, text_color, link_col, align=Qt.AlignmentFlag.AlignLeft, valign_center=False)
+                paint_rich_text(painter, text_rect, text, font, text_color, link_col, align=qt_align, valign_center=False)
             else:
                 painter.setPen(text_color)
                 painter.setFont(font)
-                painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, text)
+                painter.drawText(text_rect, qt_align | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, text)
         painter.restore()
         self.paint_selection_overlay(painter)
 
@@ -1355,7 +1457,8 @@ class TextBoxItem(BaseBoardGraphicsItem):
         text = str(self.model.data.get("text", ""))
         if not text:
             return None
-        return (text, self.content_rect().adjusted(6, 4, -6, -4), self._text_font(), Qt.AlignmentFlag.AlignLeft, False)
+        _, qt_align = resolve_text_align(self.model)
+        return (text, self.content_rect().adjusted(6, 4, -6, -4), self._text_font(), qt_align, False)
 
     def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if self.model.locked:
@@ -1388,13 +1491,14 @@ class TextBoxItem(BaseBoardGraphicsItem):
             font = self._text_font()
             text = str(self.model.data.get("text", ""))
             text_rect = r.adjusted(6, 4, -6, -4)
+            _, qt_align = resolve_text_align(self.model)
             if extract_urls(text):
                 link_col = QColor("#60A5FA") if color.lightness() > 160 else QColor("#1A73E8")
-                paint_rich_text(painter, text_rect, text, font, color, link_col, align=Qt.AlignmentFlag.AlignLeft, valign_center=False)
+                paint_rich_text(painter, text_rect, text, font, color, link_col, align=qt_align, valign_center=False)
             elif text:
                 painter.setFont(font)
                 painter.setPen(color)
-                painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, text)
+                painter.drawText(text_rect, qt_align | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, text)
         painter.restore()
         self.paint_selection_overlay(painter)
 
@@ -1486,7 +1590,8 @@ class ShapeGraphicsItem(BaseBoardGraphicsItem):
         if not text:
             return None
         font, inner = self._adaptive_font()
-        return (text, inner, font, Qt.AlignmentFlag.AlignCenter, True)
+        _, qt_align = resolve_text_align(self.model)
+        return (text, inner, font, qt_align, True)
 
     def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if self.model.locked or not self.supports_text():
@@ -1551,12 +1656,13 @@ class ShapeGraphicsItem(BaseBoardGraphicsItem):
             painter.setBrush(QBrush(stroke_col))
             painter.drawPolygon(build_arrow_head(p1, p2, max(12.0, sw * 4.2)))
 
-        # Smart-adaptive centered text + hyperlink rendering inside rect / ellipse
+        # Smart-adaptive aligned text + hyperlink rendering inside rect / ellipse (default center)
         if self.supports_text() and not self._inline_editing:
             text = str(self.model.data.get("text", ""))
             if text:
                 font, inner = self._adaptive_font()
                 text_col, link_col = self._effective_text_colors()
+                _, qt_align = resolve_text_align(self.model)
                 paint_rich_text(
                     painter,
                     inner,
@@ -1564,7 +1670,7 @@ class ShapeGraphicsItem(BaseBoardGraphicsItem):
                     font,
                     text_col,
                     link_col,
-                    align=Qt.AlignmentFlag.AlignCenter,
+                    align=qt_align,
                     valign_center=True,
                 )
 
@@ -1606,6 +1712,14 @@ class ConnectorGraphicsItem(BaseBoardGraphicsItem):
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
         self.update_endpoints_from_anchors()
         self.update()
+
+    def itemChange(self, change: QGraphicsItem.GraphicsItemChange, value: Any) -> Any:
+        # Connectors render directly in scene coordinates via start_pt/end_pt; keep pos pinned at (0, 0)
+        if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
+            if self.pos().x() != 0.0 or self.pos().y() != 0.0:
+                self.setPos(0.0, 0.0)
+            return value
+        return super().itemChange(change, value)
 
     def update_endpoints_from_anchors(self) -> None:
         s_id = self.model.data.get("start_item_id", "")
@@ -1712,7 +1826,8 @@ class CalloutGraphicsItem(BaseBoardGraphicsItem):
         _, box = self._geom()
         text = str(self.model.data.get("text", "Callout"))
         font_size = int(self.model.data.get("font_size", 12))
-        return (text, box.adjusted(10, 6, -10, -6), QFont("Segoe UI", font_size, QFont.Weight.Medium), Qt.AlignmentFlag.AlignLeft, True)
+        _, qt_align = resolve_text_align(self.model)
+        return (text, box.adjusted(10, 6, -10, -6), QFont("Segoe UI", font_size, QFont.Weight.Medium), qt_align, True)
 
     def content_rect(self) -> QRectF:
         tp, box = self._geom()
@@ -1782,15 +1897,16 @@ class CalloutGraphicsItem(BaseBoardGraphicsItem):
             text = str(self.model.data.get("text", "Callout"))
             font = QFont("Segoe UI", font_size, QFont.Weight.Medium)
             text_rect = box.adjusted(10, 6, -10, -6)
+            _, qt_align = resolve_text_align(self.model)
             if extract_urls(text):
                 link_col = QColor("#60A5FA") if fill_col.lightness() < 120 else QColor("#0B57D0")
-                paint_rich_text(painter, text_rect, text, font, text_col, link_col, align=Qt.AlignmentFlag.AlignLeft, valign_center=True)
+                paint_rich_text(painter, text_rect, text, font, text_col, link_col, align=qt_align, valign_center=True)
             else:
                 painter.setPen(text_col)
                 painter.setFont(font)
                 painter.drawText(
                     text_rect,
-                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap,
+                    qt_align | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap,
                     text,
                 )
         painter.restore()

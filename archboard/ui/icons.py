@@ -311,6 +311,26 @@ def make_tool_icon(name: str, dark_mode: bool = False, size: int = 24, color_ove
         p.drawEllipse(QPointF(12.0, 12.0), 8.6, 8.6)
         p.drawLine(QPointF(12.0, 7.2), QPointF(12.0, 15.8))
         p.drawPolyline(QPolygonF([QPointF(8.6, 12.6), QPointF(12.0, 16.0), QPointF(15.4, 12.6)]))
+    elif name == "text_align_left":
+        p.drawLine(QPointF(4.0, 6.0), QPointF(20.0, 6.0))
+        p.drawLine(QPointF(4.0, 10.0), QPointF(14.5, 10.0))
+        p.drawLine(QPointF(4.0, 14.0), QPointF(19.0, 14.0))
+        p.drawLine(QPointF(4.0, 18.0), QPointF(12.5, 18.0))
+    elif name == "text_align_center":
+        p.drawLine(QPointF(4.0, 6.0), QPointF(20.0, 6.0))
+        p.drawLine(QPointF(6.5, 10.0), QPointF(17.5, 10.0))
+        p.drawLine(QPointF(4.5, 14.0), QPointF(19.5, 14.0))
+        p.drawLine(QPointF(7.5, 18.0), QPointF(16.5, 18.0))
+    elif name == "text_align_right":
+        p.drawLine(QPointF(4.0, 6.0), QPointF(20.0, 6.0))
+        p.drawLine(QPointF(9.5, 10.0), QPointF(20.0, 10.0))
+        p.drawLine(QPointF(5.0, 14.0), QPointF(20.0, 14.0))
+        p.drawLine(QPointF(11.5, 18.0), QPointF(20.0, 18.0))
+    elif name == "match_width":
+        p.drawLine(QPointF(4.0, 4.0), QPointF(4.0, 20.0))
+        p.drawLine(QPointF(20.0, 4.0), QPointF(20.0, 20.0))
+        p.drawRoundedRect(QRectF(6.8, 6.2, 10.4, 4.2), 1.4, 1.4)
+        p.drawRoundedRect(QRectF(6.8, 13.6, 10.4, 4.2), 1.4, 1.4)
     else:
         p.drawEllipse(QPointF(12, 12), 6, 6)
 
