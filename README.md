@@ -105,3 +105,9 @@ pytest -v
 
 ### Building Portable Windows `.exe`
 Run `build_exe.bat` on Windows (or push to `main` to trigger the GitHub Actions Windows build workflow).
+
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
