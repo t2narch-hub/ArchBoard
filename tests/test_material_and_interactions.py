@@ -703,4 +703,78 @@ def test_inline_textbox_sticky_callout_editing_and_autofit(qapp, tmp_path: Path)
     qapp.processEvents()
 
 
+def test_shape_manual_font_size_stays_fixed_and_refits_frame_on_resize(qapp, tmp_path: Path):
+    from archboard.canvas.items import ShapeGraphicsItem
+    from archboard.canvas.scene import BoardScene
+    from archboard.canvas.view import InfiniteCanvasView
+    from archboard.core.models import BoardDocument
+    from archboard.ui.toolbars import ContextSelectionBar
+
+    doc = BoardDocument(name="Manual Font Mindmap")
+    scene = BoardScene(doc, tmp_path)
+    view = InfiniteCanvasView(scene)
+    view.resize(1100, 700)
+
+    # 1. Create root mindmap node "CADFlow" and manually set text size to 18
+    root_node = BoardItem(
+        id="cad_root",
+        kind="shape",
+        x=80.0,
+        y=220.0,
+        width=130.0,
+        height=56.0,
+        data={"shape_type": "rect", "text": "CADFlow", "font_size": 14, "stroke_color": "#1E293B", "fill_color": "#FFFFFF"},
+    )
+    scene.push_add_command([root_node], "Add Root")
+    g_root = scene.graphics_items["cad_root"]
+    assert isinstance(g_root, ShapeGraphicsItem)
+
+    ctx = ContextSelectionBar(scene, dark_mode=False)
+    ctx.update_for_selection([g_root])
+    ctx._change_font_size(18)
+    assert g_root.model.data["font_size"] == 18
+    assert g_root.model.data.get("font_size_manual") is True
+
+    # 2. Duplicate root node to create child mindmap node -> inherits font_size=18 & font_size_manual=True
+    scene.clearSelection()
+    g_root.setSelected(True)
+    dups = scene.duplicate_selected(offset=220.0)
+    assert len(dups) == 1
+    g_child = scene.graphics_items[dups[0].id]
+    assert isinstance(g_child, ShapeGraphicsItem)
+    assert g_child.model.data["font_size"] == 18
+    assert g_child.model.data.get("font_size_manual") is True
+
+    # 3. Enter longer text into duplicated node
+    long_msg = "Smart scale by 2 point an input real dimension -> convert to 1:1 dwf file"
+    view.start_inline_text_edit(g_child)
+    view._inline_editor.setPlainText(long_msg)
+    view.commit_inline_text_edit()
+    assert g_child.model.data["text"] == long_msg
+    assert g_child._adaptive_font()[0].pointSize() == 18
+
+    # 4. Scale bounding box much wider & taller -> font MUST stay 18, and release refits frame snugly to text!
+    g_child.model.width = 620.0
+    g_child.model.height = 240.0
+    g_child.sync_from_model()
+    assert g_child._adaptive_font()[0].pointSize() == 18
+
+    g_child._on_resize_finished("br")
+    assert g_child._adaptive_font()[0].pointSize() == 18
+    assert g_child.model.height < 160.0  # excess vertical blank space collapsed cleanly!
+    wide_h = g_child.model.height
+
+    # 5. Scale narrower (wrap into more lines) -> font STILL 18, height expands cleanly to fit wrapped lines!
+    g_child.model.width = 280.0
+    g_child.model.height = 40.0
+    g_child.sync_from_model()
+    g_child._on_resize_finished("r")
+    assert g_child._adaptive_font()[0].pointSize() == 18
+    assert g_child.model.width <= 290.0
+    assert g_child.model.height > wide_h  # grew vertically to fit wrapped lines without clipping!
+
+    view.close()
+    qapp.processEvents()
+
+
 

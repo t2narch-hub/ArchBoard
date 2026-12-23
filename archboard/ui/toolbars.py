@@ -637,6 +637,7 @@ class ContextSelectionBar(QFrame):
         from PySide6.QtGui import QFont
         from archboard.canvas.items import (
             compute_callout_autofit_size,
+            compute_shape_fit_to_text_at_width,
             compute_sticky_autofit_height,
             compute_textbox_autofit_size,
         )
@@ -656,6 +657,20 @@ class ContextSelectionBar(QFrame):
                     fw, fh = compute_textbox_autofit_size(str(m.data.get("text", "")), font)
                     m.width = fw
                     m.height = fh
+                elif m.kind == "shape":
+                    m.data["font_size_manual"] = True
+                    txt = str(m.data.get("text", ""))
+                    if txt.strip():
+                        stype = str(m.data.get("shape_type", "rect"))
+                        fw, fh = compute_shape_fit_to_text_at_width(txt, int(val), m.width, stype)
+                        cx = m.x + m.width * 0.5
+                        cy = m.y + m.height * 0.5
+                        m.width = fw
+                        m.height = fh
+                        m.x = cx - fw * 0.5
+                        m.y = cy - fh * 0.5
+                        m.data["text_ref_w"] = fw
+                        m.data["text_ref_h"] = fh
                 elif m.kind == "callout":
                     bw, bh = compute_callout_autofit_size(str(m.data.get("text", "")), int(val))
                     m.data["box_w"] = bw

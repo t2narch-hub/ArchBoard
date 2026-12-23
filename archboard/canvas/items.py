@@ -234,6 +234,64 @@ def compute_shape_autofit_size(
     return round(w, 1), round(h, 1)
 
 
+def compute_shape_fit_to_text_at_width(
+    text: str,
+    font_size: int,
+    target_w: float,
+    shape_type: str = "rect",
+    min_w: float = 72.0,
+    min_h: float = 40.0,
+) -> tuple[float, float]:
+    """Fit a geometry frame snugly to `text` at fixed `font_size`, respecting `target_w` as the wrap width.
+
+    - Keeps `font_size` strictly unchanged (no text scaling).
+    - Wraps text at `target_w` (ensuring at least the longest word fits).
+    - Shrinks excess empty horizontal & vertical space so the bounding box hugs the text cleanly.
+    """
+    font = QFont("Segoe UI", max(8, int(font_size)))
+    font.setWeight(QFont.Weight.Medium)
+    fm = QFontMetricsF(font)
+    lh = max(fm.lineSpacing(), fm.height(), 16.0)
+    is_ellipse = shape_type == "ellipse"
+    pad_x = 34.0
+    pad_y = 24.0
+
+    if not text.strip():
+        return round(max(min_w, float(target_w)), 1), round(max(min_h, lh + pad_y), 1)
+
+    # Ensure wrap width can at least hold the longest unbroken token
+    longest_word = max((fm.horizontalAdvance(tok) for tok in re.split(r"\s+", text) if tok), default=0.0)
+    min_inner_for_word = math.ceil(longest_word) + 6.0
+
+    # Derive inner wrap width from user's dragged target_w
+    raw_w = max(min_w, float(target_w))
+    if is_ellipse:
+        wrap_inner_w = max(min_inner_for_word, raw_w * 0.68)
+    else:
+        wrap_inner_w = max(min_inner_for_word, raw_w - pad_x)
+
+    doc = QTextDocument()
+    doc.setDocumentMargin(0.0)
+    doc.setDefaultFont(font)
+    opt = QTextOption()
+    opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    doc.setDefaultTextOption(opt)
+    doc.setTextWidth(wrap_inner_w)
+    doc.setPlainText(text)
+
+    # idealWidth() gives the tightest actual wrapped line width (<= wrap_inner_w)
+    actual_inner_w = max(min_inner_for_word, math.ceil(float(doc.idealWidth())) + 4.0)
+    actual_inner_h = max(math.ceil(lh), math.ceil(float(doc.size().height())))
+
+    if is_ellipse:
+        fit_w = max(min_w, math.ceil(actual_inner_w / 0.68) + 8.0)
+        fit_h = max(min_h, math.ceil(actual_inner_h / 0.68) + 8.0)
+    else:
+        fit_w = max(min_w, actual_inner_w + pad_x)
+        fit_h = max(min_h, actual_inner_h + pad_y)
+    return round(fit_w, 1), round(fit_h, 1)
+
+
 def compute_textbox_autofit_size(
     text: str,
     font: QFont,
@@ -959,6 +1017,9 @@ class BaseBoardGraphicsItem(QGraphicsObject):
         self.sync_from_model()
         self.board_scene.update_connectors_for(self.item_id)
 
+    def _on_resize_finished(self, handle: str) -> None:
+        """Hook for subclasses (e.g., ShapeGraphicsItem with manual font size) to refit frame after resize."""
+
     def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         self.board_scene.clear_alignment_guides()
 
@@ -968,11 +1029,14 @@ class BaseBoardGraphicsItem(QGraphicsObject):
         self._press_pos_local = None
 
         if self._active_handle is not None and self._before_snapshot is not None:
+            handle = self._active_handle
             before = self._before_snapshot
-            after = copy.deepcopy(self.model)
             self._active_handle = None
             self._before_snapshot = None
             self._drag_start_scene = None
+            if handle != "rotate":
+                self._on_resize_finished(handle)
+            after = copy.deepcopy(self.model)
             if before.to_dict() != after.to_dict():
                 self.board_scene.push_modify_command([before], [after], "Transform Item")
             event.accept()
@@ -1360,16 +1424,60 @@ class ShapeGraphicsItem(BaseBoardGraphicsItem):
         inner = shape_text_inner_rect(r, stype)
         text = str(self.model.data.get("text", ""))
         base_fs = int(self.model.data.get("font_size", 14))
-        ref_w = float(self.model.data.get("text_ref_w", 0.0) or 0.0)
-        ref_h = float(self.model.data.get("text_ref_h", 0.0) or 0.0)
-        if ref_w > 10.0 and ref_h > 10.0:
-            scale_hint = math.sqrt((r.width() * r.height()) / max(1.0, ref_w * ref_h))
+        if self.model.data.get("font_size_manual"):
+            # Prioritize fixed manual font size: never auto-scale text when resizing the frame
+            eff_sz = max(8, base_fs)
         else:
-            scale_hint = 1.0
-        eff_sz = compute_smart_adaptive_font_size(text, base_fs, inner, scale_hint=scale_hint)
+            ref_w = float(self.model.data.get("text_ref_w", 0.0) or 0.0)
+            ref_h = float(self.model.data.get("text_ref_h", 0.0) or 0.0)
+            if ref_w > 10.0 and ref_h > 10.0:
+                scale_hint = math.sqrt((r.width() * r.height()) / max(1.0, ref_w * ref_h))
+            else:
+                scale_hint = 1.0
+            eff_sz = compute_smart_adaptive_font_size(text, base_fs, inner, scale_hint=scale_hint)
         font = QFont("Segoe UI", eff_sz)
         font.setWeight(QFont.Weight.Medium)
         return font, inner
+
+    def _on_resize_finished(self, handle: str) -> None:
+        """When font size was manually set, refit the bounding box snugly to wrapped text after resize."""
+        if not self.supports_text() or not self.model.data.get("font_size_manual"):
+            return
+        text = str(self.model.data.get("text", ""))
+        if not text.strip():
+            return
+        stype = str(self.model.data.get("shape_type", "rect"))
+        fs = int(self.model.data.get("font_size", 14))
+
+        old_x = float(self.model.x)
+        old_y = float(self.model.y)
+        old_w = float(self.model.width)
+        old_h = float(self.model.height)
+        fit_w, fit_h = compute_shape_fit_to_text_at_width(text, fs, old_w, stype)
+
+        # Anchor opposite edge of the handle dragged; center vertically on pure horizontal drags
+        if "l" in handle:
+            new_x = (old_x + old_w) - fit_w
+        elif "r" in handle:
+            new_x = old_x
+        else:
+            new_x = old_x + (old_w - fit_w) * 0.5
+
+        if "t" in handle:
+            new_y = (old_y + old_h) - fit_h
+        elif "b" in handle:
+            new_y = old_y
+        else:
+            new_y = old_y + (old_h - fit_h) * 0.5
+
+        self.model.x = round(new_x, 1)
+        self.model.y = round(new_y, 1)
+        self.model.width = fit_w
+        self.model.height = fit_h
+        self.model.data["text_ref_w"] = fit_w
+        self.model.data["text_ref_h"] = fit_h
+        self.sync_from_model()
+        self.board_scene.update_connectors_for(self.item_id)
 
     def _hyperlink_spec(self) -> tuple[str, QRectF, QFont, Qt.AlignmentFlag, bool] | None:
         if not self.supports_text() or self._inline_editing:

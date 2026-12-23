@@ -331,15 +331,19 @@ def _draw_item_to_pdf_page(
             from archboard.canvas.items import compute_smart_adaptive_font_size, shape_text_inner_rect
 
             inner_local = shape_text_inner_rect(QRectF(0.0, 0.0, item.width, item.height), stype)
-            ref_w = max(1.0, float(d.get("text_ref_w", item.width)))
-            ref_h = max(1.0, float(d.get("text_ref_h", item.height)))
-            scale_hint = math.sqrt((item.width / ref_w) * (item.height / ref_h))
-            fs_px = compute_smart_adaptive_font_size(
-                txt,
-                int(d.get("font_size", 14)),
-                inner_local,
-                scale_hint=scale_hint,
-            )
+            base_fs = int(d.get("font_size", 14))
+            if d.get("font_size_manual"):
+                fs_px = max(8, base_fs)
+            else:
+                ref_w = max(1.0, float(d.get("text_ref_w", item.width)))
+                ref_h = max(1.0, float(d.get("text_ref_h", item.height)))
+                scale_hint = math.sqrt((item.width / ref_w) * (item.height / ref_h))
+                fs_px = compute_smart_adaptive_font_size(
+                    txt,
+                    base_fs,
+                    inner_local,
+                    scale_hint=scale_hint,
+                )
             tbox = rect_to_pt(
                 item.x + inner_local.x(),
                 item.y + inner_local.y(),
