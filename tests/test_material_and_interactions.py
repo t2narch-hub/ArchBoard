@@ -1018,3 +1018,147 @@ def test_text_alignment_left_center_right_toolbar_inline_and_pdf(qapp, tmp_path:
     qapp.processEvents()
 
 
+def test_textbox_resize_wraps_text_and_auto_fits_height(qapp, tmp_path: Path):
+    """Scaling a TextBox outer frame wraps text live to box width and auto-adjusts height so text never clips."""
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtWidgets import QGraphicsSceneMouseEvent, QTextEdit
+
+    from archboard.canvas.items import (
+        TextBoxItem,
+        compute_textbox_autofit_size,
+        compute_textbox_wrapped_size,
+    )
+    from archboard.canvas.view import InfiniteCanvasView
+    from archboard.ui.toolbars import ContextSelectionBar
+
+    board_dir, doc = create_board_package(tmp_path, "TextBox Wrap Resize Test")
+    scene = BoardScene(doc, board_dir)
+    view = InfiniteCanvasView(scene)
+    view.resize(1100, 700)
+
+    sample = "- Ứng dụng cập nhật tự động thông qua lệnh push từ server, không cần phải tải lại"
+    tbox = BoardItem(
+        id="tb_wrap",
+        kind="text",
+        x=100.0,
+        y=200.0,
+        width=200.0,
+        height=40.0,
+        data={"text": sample, "color": "#0F172A", "font_size": 18, "bold": False, "italic": False},
+    )
+    scene.push_add_command([tbox], "Add Text")
+    g_tb = scene.graphics_items["tb_wrap"]
+    assert isinstance(g_tb, TextBoxItem)
+
+    # Start from full single-line auto-fit size (like freshly typed text)
+    g_tb.autofit_to_text()
+    init_w = float(g_tb.model.width)
+    init_h = float(g_tb.model.height)
+    assert init_w > 500.0
+    assert init_h < 60.0
+
+    def _drag_handle(item: TextBoxItem, handle: str, delta_x: float, delta_y: float = 0.0) -> None:
+        item.setSelected(True)
+        h_local = item._handle_rects()[handle].center()
+        start_scene = item.mapToScene(h_local)
+        end_scene = QPointF(start_scene.x() + delta_x, start_scene.y() + delta_y)
+
+        ev_press = QGraphicsSceneMouseEvent(QGraphicsSceneMouseEvent.Type.GraphicsSceneMousePress)
+        ev_press.setButton(Qt.MouseButton.LeftButton)
+        ev_press.setButtons(Qt.MouseButton.LeftButton)
+        ev_press.setPos(h_local)
+        ev_press.setScenePos(start_scene)
+        ev_press.setModifiers(Qt.KeyboardModifier.NoModifier)
+        item.mousePressEvent(ev_press)
+
+        ev_move = QGraphicsSceneMouseEvent(QGraphicsSceneMouseEvent.Type.GraphicsSceneMouseMove)
+        ev_move.setButton(Qt.MouseButton.LeftButton)
+        ev_move.setButtons(Qt.MouseButton.LeftButton)
+        ev_move.setPos(item.mapFromScene(end_scene))
+        ev_move.setScenePos(end_scene)
+        ev_move.setModifiers(Qt.KeyboardModifier.NoModifier)
+        item.mouseMoveEvent(ev_move)
+
+        # Verify height already expanded LIVE during drag (before release)
+        _, live_req_h = compute_textbox_wrapped_size(sample, item._text_font(), float(item.model.width))
+        assert float(item.model.height) >= live_req_h - 0.5
+
+        ev_rel = QGraphicsSceneMouseEvent(QGraphicsSceneMouseEvent.Type.GraphicsSceneMouseRelease)
+        ev_rel.setButton(Qt.MouseButton.LeftButton)
+        ev_rel.setButtons(Qt.MouseButton.NoButton)
+        ev_rel.setPos(item.mapFromScene(end_scene))
+        ev_rel.setScenePos(end_scene)
+        ev_rel.setModifiers(Qt.KeyboardModifier.NoModifier)
+        item.mouseReleaseEvent(ev_rel)
+
+    # 1. Narrow via middle-right handle 'mr' -> text wraps onto multiple lines and height grows significantly
+    narrow_delta = -(init_w - 280.0)
+    _drag_handle(g_tb, "mr", narrow_delta, 0.0)
+    assert abs(float(g_tb.model.width) - 280.0) < 4.0
+    assert float(g_tb.model.height) > init_h * 2.0  # multi-line wrapped height
+    assert abs(float(g_tb.model.y) - 200.0) < 1.0  # top anchored
+    assert g_tb.model.data.get("fixed_width") is True
+    wrapped_h_280 = float(g_tb.model.height)
+
+    # 2. Undo restores exact single-line width/height & clears fixed_width
+    scene.undo_stack.undo()
+    assert abs(float(g_tb.model.width) - init_w) < 1.0
+    assert abs(float(g_tb.model.height) - init_h) < 1.0
+    assert not g_tb.model.data.get("fixed_width")
+
+    # 3. Narrow via corner handle 'br' with dy=0 -> height STILL expands automatically so text is never hidden
+    _drag_handle(g_tb, "br", narrow_delta, 0.0)
+    assert abs(float(g_tb.model.width) - 280.0) < 4.0
+    assert float(g_tb.model.height) >= wrapped_h_280 - 1.0
+
+    # 4. Inline re-edit preserves scaled width (WidgetWidth wrap) instead of snapping back to single-line
+    view.start_inline_text_edit(g_tb)
+    assert view._inline_editor is not None
+    assert view._inline_editor.lineWrapMode() == QTextEdit.LineWrapMode.WidgetWidth
+    view._inline_editor.setPlainText(sample + " và đồng bộ nhanh chóng.")
+    assert abs(float(g_tb.model.width) - 280.0) < 4.0
+    assert float(g_tb.model.height) >= wrapped_h_280
+    view.commit_inline_text_edit()
+    assert abs(float(g_tb.model.width) - 280.0) < 4.0
+
+    # 5. Changing font size on a resized TextBox keeps width and reflows height
+    ctx = ContextSelectionBar(scene, dark_mode=False)
+    ctx.update_for_selection([g_tb])
+    h_before_fs = float(g_tb.model.height)
+    ctx._change_font_size(26)
+    assert abs(float(g_tb.model.width) - 280.0) < 4.0
+    assert float(g_tb.model.height) > h_before_fs
+
+    # 6. Widening back via middle-right handle 'mr' shrinks height cleanly back down
+    ctx._change_font_size(18)
+    g_tb.model.data["text"] = sample
+    g_tb.autofit_to_text()
+    _drag_handle(g_tb, "mr", init_w - float(g_tb.model.width), 0.0)
+    _, expected_single_h = compute_textbox_autofit_size(sample, g_tb._text_font())
+    assert abs(float(g_tb.model.height) - expected_single_h) <= 4.0
+
+    # 6b. Narrowing via middle-left handle 'ml' anchors right edge and grows height live
+    right_before_ml = float(g_tb.model.x) + float(g_tb.model.width)
+    _drag_handle(g_tb, "ml", init_w - 280.0, 0.0)
+    assert abs((float(g_tb.model.x) + float(g_tb.model.width)) - right_before_ml) < 2.0
+    assert float(g_tb.model.height) >= wrapped_h_280 - 1.0
+
+    # 7. Match Width on a narrow TextBox widens/wraps and updates height cleanly
+    wide_rect = BoardItem(id="r_wide", kind="shape", x=100.0, y=420.0, width=320.0, height=80.0, data={"shape_type": "rect"})
+    scene.push_add_command([wide_rect], "Add Wide Rect")
+    g_tb.model.width = 160.0
+    g_tb.model.height = 180.0
+    g_tb.sync_from_model()
+    scene.clearSelection()
+    g_tb.setSelected(True)
+    scene.graphics_items["r_wide"].setSelected(True)
+    assert scene.match_width_selected() is True
+    _, expected_h_320 = compute_textbox_wrapped_size(sample, g_tb._text_font(), 320.0)
+    assert abs(float(g_tb.model.width) - 320.0) < 1.0
+    assert abs(float(g_tb.model.height) - expected_h_320) < 1.0
+
+    view.close()
+    qapp.processEvents()
+
+
+

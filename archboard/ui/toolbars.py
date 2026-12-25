@@ -720,6 +720,7 @@ class ContextSelectionBar(QFrame):
             compute_shape_fit_to_text_at_width,
             compute_sticky_autofit_height,
             compute_textbox_autofit_size,
+            compute_textbox_wrapped_size,
         )
 
         before = [copy.deepcopy(g.model) for g in self._items]
@@ -734,7 +735,12 @@ class ContextSelectionBar(QFrame):
                     font = QFont("Segoe UI", int(val))
                     font.setBold(bool(m.data.get("bold", False)))
                     font.setItalic(bool(m.data.get("italic", False)))
-                    fw, fh = compute_textbox_autofit_size(str(m.data.get("text", "")), font)
+                    if m.data.get("fixed_width"):
+                        fw, fh = compute_textbox_wrapped_size(
+                            str(m.data.get("text", "")), font, float(m.width)
+                        )
+                    else:
+                        fw, fh = compute_textbox_autofit_size(str(m.data.get("text", "")), font)
                     m.width = fw
                     m.height = fh
                 elif m.kind == "shape":

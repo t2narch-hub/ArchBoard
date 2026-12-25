@@ -335,6 +335,43 @@ def compute_textbox_autofit_size(
     return round(fit_w, 1), round(fit_h, 1)
 
 
+def compute_textbox_wrapped_size(
+    text: str,
+    font: QFont,
+    target_w: float,
+    min_w: float = 48.0,
+    min_h: float = 34.0,
+) -> tuple[float, float]:
+    """Compute bounding box (width, height) for a TextBoxItem wrapped to `target_w` so text never clips."""
+    fm = QFontMetricsF(font)
+    lh = max(fm.lineSpacing(), fm.height(), 16.0)
+    pad_x = 12.0  # matches TextBoxItem.paint() r.adjusted(6, 4, -6, -4)
+    pad_y = 12.0  # 4px top + 4px bottom + 4px descender/diacritic cushion
+    box_w = max(min_w, float(target_w))
+    base_min_h = max(min_h, math.ceil(lh) + pad_y)
+    if not text:
+        return round(box_w, 1), round(base_min_h, 1)
+
+    inner_w = max(16.0, box_w - pad_x - 1.0)
+    doc = QTextDocument()
+    doc.setDocumentMargin(0.0)
+    doc.setDefaultFont(font)
+    opt = QTextOption()
+    opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    doc.setDefaultTextOption(opt)
+    doc.setTextWidth(inner_w)
+    doc.setPlainText(text)
+
+    doc_h = float(doc.size().height())
+    line_count = max(
+        1,
+        sum(max(1, doc.findBlockByNumber(i).layout().lineCount()) for i in range(doc.blockCount())),
+    )
+    content_h = max(doc_h, line_count * lh)
+    fit_h = max(base_min_h, math.ceil(content_h) + pad_y)
+    return round(box_w, 1), round(fit_h, 1)
+
+
 def compute_callout_autofit_size(
     text: str,
     font_size: int,
@@ -1084,6 +1121,22 @@ class BaseBoardGraphicsItem(QGraphicsObject):
         else:
             self.board_scene.clear_alignment_guides()
 
+        if isinstance(self, TextBoxItem):
+            if new_w < 48.0:
+                if "l" in (h or ""):
+                    new_x = (new_x + new_w) - 48.0
+                new_w = 48.0
+            text = str(self.model.data.get("text", ""))
+            _, req_h = compute_textbox_wrapped_size(text, self._text_font(), new_w)
+            if h in ("ml", "mr", "l", "r"):
+                new_h = req_h
+                new_y = snap.y
+            elif new_h < req_h:
+                if "t" in (h or ""):
+                    new_y = (new_y + new_h) - req_h
+                new_h = req_h
+            self.model.data["fixed_width"] = True
+
         self.model.x = new_x
         self.model.y = new_y
         self.model.width = new_w
@@ -1443,11 +1496,31 @@ class TextBoxItem(BaseBoardGraphicsItem):
         return font
 
     def autofit_to_text(self, text: str | None = None) -> None:
-        """Expand or shrink bounding box tightly around `text` anchored at top-left (x, y)."""
+        """Expand or shrink bounding box around `text`; preserves fixed wrap width if manually resized."""
         txt = str(self.model.data.get("text", "")) if text is None else text
-        fw, fh = compute_textbox_autofit_size(txt, self._text_font())
+        if self.model.data.get("fixed_width"):
+            fw, fh = compute_textbox_wrapped_size(txt, self._text_font(), float(self.model.width))
+        else:
+            fw, fh = compute_textbox_autofit_size(txt, self._text_font())
         self.model.width = fw
         self.model.height = fh
+        self.sync_from_model()
+        self.board_scene.update_connectors_for(self.item_id)
+
+    def _on_resize_finished(self, handle: str) -> None:
+        """Refit TextBox bounding box height cleanly to wrapped text after scaling the outer frame."""
+        text = str(self.model.data.get("text", ""))
+        self.model.data["fixed_width"] = True
+        old_y = float(self.model.y)
+        old_h = float(self.model.height)
+        fit_w, fit_h = compute_textbox_wrapped_size(text, self._text_font(), float(self.model.width))
+        if "t" in handle and "b" not in handle:
+            new_y = (old_y + old_h) - fit_h
+        else:
+            new_y = old_y
+        self.model.width = fit_w
+        self.model.height = fit_h
+        self.model.y = round(new_y, 1)
         self.sync_from_model()
         self.board_scene.update_connectors_for(self.item_id)
 
@@ -1496,9 +1569,12 @@ class TextBoxItem(BaseBoardGraphicsItem):
                 link_col = QColor("#60A5FA") if color.lightness() > 160 else QColor("#1A73E8")
                 paint_rich_text(painter, text_rect, text, font, color, link_col, align=qt_align, valign_center=False)
             elif text:
+                opt = QTextOption()
+                opt.setAlignment(qt_align | Qt.AlignmentFlag.AlignTop)
+                opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
                 painter.setFont(font)
                 painter.setPen(color)
-                painter.drawText(text_rect, qt_align | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, text)
+                painter.drawText(text_rect, text, opt)
         painter.restore()
         self.paint_selection_overlay(painter)
 

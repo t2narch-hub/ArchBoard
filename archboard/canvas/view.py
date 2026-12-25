@@ -41,6 +41,7 @@ from archboard.canvas.items import (
     compute_shape_autofit_size,
     compute_sticky_autofit_height,
     compute_textbox_autofit_size,
+    compute_textbox_wrapped_size,
     shape_text_inner_rect,
 )
 from archboard.canvas.scene import BoardScene
@@ -1100,7 +1101,10 @@ class InfiniteCanvasView(QGraphicsView):
 
         _, qt_align = resolve_text_align(item.model)
         if isinstance(item, TextBoxItem):
-            editor.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
+            if item.model.data.get("fixed_width"):
+                editor.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
+            else:
+                editor.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
             text_col = QColor(item.model.data.get("color", "#0F172A"))
             pad_css = "0px"
         elif isinstance(item, ShapeGraphicsItem):
@@ -1158,9 +1162,14 @@ class InfiniteCanvasView(QGraphicsView):
             inner_local = item.content_rect().adjusted(6.0, 4.0, -6.0, -4.0)
             scene_poly = item.mapToScene(inner_local)
             vp_rect = self.mapFromScene(scene_poly).boundingRect()
-            # Give slight right/bottom cushion so cursor never clips while frame expands live
-            w = max(56, vp_rect.width() + 18)
-            h = max(26, vp_rect.height() + 8)
+            if item.model.data.get("fixed_width"):
+                # Match exact inner wrap width so inline editor wraps at the same column as paint()
+                w = max(36, vp_rect.width())
+                h = max(26, vp_rect.height() + 8)
+            else:
+                # Give slight right/bottom cushion so cursor never clips while frame expands live
+                w = max(56, vp_rect.width() + 18)
+                h = max(26, vp_rect.height() + 8)
             editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
             base_font = item._text_font()
             px_size = max(9, int(round(max(12.0, float(QFontInfo(base_font).pixelSize())) * zoom)))
@@ -1223,8 +1232,11 @@ class InfiniteCanvasView(QGraphicsView):
         item.model.data["text"] = text
 
         if isinstance(item, TextBoxItem):
-            # Auto-expand (or shrink) bounding box tightly anchored at top-left (x, y)
-            fit_w, fit_h = compute_textbox_autofit_size(text, item._text_font())
+            # Preserve scaled wrap width if manually resized; otherwise auto-expand anchored at top-left
+            if item.model.data.get("fixed_width"):
+                fit_w, fit_h = compute_textbox_wrapped_size(text, item._text_font(), float(item.model.width))
+            else:
+                fit_w, fit_h = compute_textbox_autofit_size(text, item._text_font())
             item.model.width = fit_w
             item.model.height = fit_h
             item.sync_from_model()
@@ -1335,7 +1347,10 @@ class InfiniteCanvasView(QGraphicsView):
 
         item.model.data["text"] = final_text
         if isinstance(item, TextBoxItem):
-            fit_w, fit_h = compute_textbox_autofit_size(final_text, item._text_font())
+            if item.model.data.get("fixed_width"):
+                fit_w, fit_h = compute_textbox_wrapped_size(final_text, item._text_font(), float(item.model.width))
+            else:
+                fit_w, fit_h = compute_textbox_autofit_size(final_text, item._text_font())
             item.model.width = fit_w
             item.model.height = fit_h
         elif isinstance(item, ShapeGraphicsItem) and final_text.strip():

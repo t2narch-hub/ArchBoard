@@ -904,7 +904,11 @@ class BoardScene(QGraphicsScene):
 
     def match_width_selected(self) -> bool:
         """Set all selected unlocked resizable items to the maximum width while keeping each shape's current font size."""
-        from archboard.canvas.items import ShapeGraphicsItem
+        from archboard.canvas.items import (
+            ShapeGraphicsItem,
+            TextBoxItem,
+            compute_textbox_wrapped_size,
+        )
 
         items = [
             g for g in self.selected_board_items()
@@ -923,7 +927,16 @@ class BoardScene(QGraphicsScene):
                 m.data["font_size"] = int(eff_fs)
                 m.data["text_ref_w"] = float(target_w)
                 m.data["text_ref_h"] = float(m.height)
-            m.width = float(target_w)
+                m.width = float(target_w)
+            elif isinstance(g, TextBoxItem):
+                m.data["fixed_width"] = True
+                fw, fh = compute_textbox_wrapped_size(
+                    str(m.data.get("text", "")), g._text_font(), float(target_w)
+                )
+                m.width = fw
+                m.height = fh
+            else:
+                m.width = float(target_w)
             after.append(m)
 
         if all(b.to_dict() == a.to_dict() for b, a in zip(before, after)):
