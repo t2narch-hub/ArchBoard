@@ -1161,4 +1161,87 @@ def test_textbox_resize_wraps_text_and_auto_fits_height(qapp, tmp_path: Path):
     qapp.processEvents()
 
 
+def test_context_bar_text_color_for_sticky_shape_and_callout(qapp, tmp_path: Path):
+    """Verify ContextSelectionBar shows btn_text_color for Sticky/TextBox, Geometry Shapes, and Callouts,
+    updates text_color with Undo/Redo, and hides redundant btn_text_color on plain Text items."""
+    from archboard.ui.toolbars import ContextSelectionBar
+
+    board_dir, doc = create_board_package(tmp_path, "Text Color Test")
+    scene = ArchBoardScene(doc, board_dir)
+    ctx = ContextSelectionBar(scene, dark_mode=False)
+
+    sticky = BoardItem(
+        id="st1",
+        kind="sticky",
+        x=40,
+        y=40,
+        width=200,
+        height=140,
+        data={"text": "Note box", "bg_color": "#FEF08A", "border_color": "#EAB308", "text_color": "#1E293B"},
+    )
+    rect = BoardItem(
+        id="sh1",
+        kind="shape",
+        x=300,
+        y=40,
+        width=180,
+        height=100,
+        data={"shape_type": "rect", "text": "Room A", "stroke_color": "#1E293B", "fill_color": "#FFFFFF"},
+    )
+    callout = BoardItem(
+        id="ca1",
+        kind="callout",
+        x=520,
+        y=40,
+        width=180,
+        height=80,
+        data={"text": "Detail 01", "stroke_color": "#1A73E8", "fill_color": "#EFF6FF", "text_color": "#0F172A"},
+    )
+    txt = BoardItem(
+        id="tx1",
+        kind="text",
+        x=40,
+        y=240,
+        width=160,
+        height=40,
+        data={"text": "Plain text", "color": "#1E293B"},
+    )
+    scene.push_add_command([sticky, rect, callout, txt], "Add Text Items")
+
+    g_st = scene.graphics_items["st1"]
+    g_sh = scene.graphics_items["sh1"]
+    g_ca = scene.graphics_items["ca1"]
+    g_tx = scene.graphics_items["tx1"]
+
+    # Plain Text item uses btn_color -> btn_text_color stays hidden
+    ctx.update_for_selection([g_tx])
+    assert ctx.btn_color.isVisibleTo(ctx) is True
+    assert ctx.btn_text_color.isVisibleTo(ctx) is False
+
+    # Sticky / TextBox shows btn_text_color and updates text_color cleanly with Undo/Redo
+    ctx.update_for_selection([g_st])
+    assert ctx.btn_text_color.isVisibleTo(ctx) is True
+    ctx.apply_text_color("#DC2626")
+    assert g_st.model.data["text_color"] == "#DC2626"
+    scene.undo_stack.undo()
+    assert g_st.model.data["text_color"] == "#1E293B"
+    scene.undo_stack.redo()
+    assert g_st.model.data["text_color"] == "#DC2626"
+
+    # Geometry Shape (rect) shows btn_text_color and updates _effective_text_colors()
+    ctx.update_for_selection([g_sh])
+    assert ctx.btn_text_color.isVisibleTo(ctx) is True
+    ctx.apply_text_color("#16A34A")
+    assert g_sh.model.data["text_color"] == "#16A34A"
+    assert g_sh._effective_text_colors()[0].name().lower() == "#16a34a"
+
+    # Multi-selection (Callout + Text) updates both callout.text_color and text.color
+    ctx.update_for_selection([g_ca, g_tx])
+    assert ctx.btn_text_color.isVisibleTo(ctx) is True
+    ctx.apply_text_color("#2563EB")
+    assert g_ca.model.data["text_color"] == "#2563EB"
+    assert g_tx.model.data["color"] == "#2563EB"
+
+
+
 

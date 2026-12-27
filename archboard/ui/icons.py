@@ -370,6 +370,40 @@ def make_color_swatch_icon(color_hex: str, size: int = 24, selected: bool = Fals
     return QIcon(pm)
 
 
+def make_text_color_icon(color_hex: str, size: int = 18, dark_mode: bool = False) -> QIcon:
+    """Crisp 'A' glyph with a colored underline bar for Text Color pickers."""
+    scale = 2
+    pm = QPixmap(size * scale, size * scale)
+    pm.fill(Qt.GlobalColor.transparent)
+    pm.setDevicePixelRatio(scale)
+
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    fg = QColor("#E2E8F0") if dark_mode else QColor("#1E293B")
+    pen = QPen(fg, 1.75, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+
+    cx = size * 0.5
+    top_y = size * 0.14
+    bot_y = size * 0.68
+    half_w = size * 0.27
+    p.drawLine(QPointF(cx, top_y), QPointF(cx - half_w, bot_y))
+    p.drawLine(QPointF(cx, top_y), QPointF(cx + half_w, bot_y))
+    bar_y = top_y + (bot_y - top_y) * 0.65
+    p.drawLine(QPointF(cx - half_w * 0.62, bar_y), QPointF(cx + half_w * 0.62, bar_y))
+
+    swatch_col = QColor(color_hex)
+    if not swatch_col.isValid():
+        swatch_col = QColor("#1E293B")
+    p.setBrush(QBrush(swatch_col))
+    border = QColor(255, 255, 255, 110) if dark_mode else QColor(15, 23, 42, 65)
+    p.setPen(QPen(border, 0.8))
+    p.drawRoundedRect(QRectF(2.0, size - 4.5, size - 4.0, 3.2), 1.4, 1.4)
+    p.end()
+    return QIcon(pm)
+
+
 def make_bg_chip_icon(bg_key: str, size: int = 18) -> QIcon:
     """Mini visual swatch showing Dot Grid / Plain / Square Grid / Warm Paper / Dark Blueprint."""
     from archboard.themes import CANVAS_BACKGROUNDS

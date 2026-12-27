@@ -22,7 +22,7 @@ from archboard.canvas.scene import BoardScene
 from archboard.i18n import tr
 from archboard.themes import INK_PALETTE
 from archboard.ui.color_dialog import MaterialColorDialog
-from archboard.ui.icons import make_color_swatch_icon, make_tool_icon
+from archboard.ui.icons import make_color_swatch_icon, make_text_color_icon, make_tool_icon
 from archboard.ui.material_widgets import MaterialStepper
 
 
@@ -298,6 +298,18 @@ class ContextSelectionBar(QFrame):
         self.btn_fill.clicked.connect(self._change_fill)
         lay.addWidget(self.btn_fill)
 
+        self.btn_text_color = QToolButton()
+        self.btn_text_color.setObjectName("TonalPillBtn")
+        self.btn_text_color.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.btn_text_color.setIcon(make_text_color_icon("#1E293B", size=18, dark_mode=dark_mode))
+        self.btn_text_color.setIconSize(QSize(18, 18))
+        self.btn_text_color.setText(tr("ctx.text_color"))
+        self.btn_text_color.setFixedHeight(36)
+        self.btn_text_color.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_text_color.clicked.connect(self._change_text_color)
+        self.btn_text_color.setVisible(False)
+        lay.addWidget(self.btn_text_color)
+
         self.font_stepper = MaterialStepper(minimum=8, maximum=96, step=2, value=16, dark_mode=dark_mode)
         self.font_stepper.valueChanged.connect(self._change_font_size)
         lay.addWidget(self.font_stepper)
@@ -505,10 +517,16 @@ class ContextSelectionBar(QFrame):
         self.btn_back.setIcon(make_tool_icon("send_back", dark_mode=dark_mode, size=20))
         self.btn_dup.setIcon(make_tool_icon("duplicate", dark_mode=dark_mode, size=20))
         self.btn_del.setIcon(make_tool_icon("delete", dark_mode=dark_mode, size=20))
+        if self._items:
+            tcol_hex = self._resolve_selection_text_color(self._items)
+            self.btn_text_color.setIcon(make_text_color_icon(tcol_hex, size=18, dark_mode=dark_mode))
+        else:
+            self.btn_text_color.setIcon(make_text_color_icon("#1E293B", size=18, dark_mode=dark_mode))
 
     def retranslate(self) -> None:
         self.btn_color.setText(tr("ctx.color"))
         self.btn_fill.setText(tr("ctx.fill"))
+        self.btn_text_color.setText(tr("ctx.text_color"))
         self.btn_text_left.setToolTip(tr("ctx.text_align_left"))
         self.btn_text_center.setToolTip(tr("ctx.text_align_center"))
         self.btn_text_right.setToolTip(tr("ctx.text_align_right"))
@@ -529,6 +547,31 @@ class ContextSelectionBar(QFrame):
         self.btn_dup.setToolTip(tr("ctx.duplicate"))
         self.btn_del.setToolTip(tr("ctx.delete"))
 
+    @staticmethod
+    def _text_color_targets(items: list[BaseBoardGraphicsItem]) -> list[BaseBoardGraphicsItem]:
+        """Return items that have a separate interior text color (Sticky/TextBox, Callout, Rect/Ellipse Geometry)."""
+        return [
+            g for g in items
+            if g.model.kind in ("sticky", "callout")
+            or (g.model.kind == "shape" and g.model.data.get("shape_type") in ("rect", "ellipse"))
+        ]
+
+    @classmethod
+    def _resolve_selection_text_color(cls, items: list[BaseBoardGraphicsItem]) -> str:
+        targets = cls._text_color_targets(items)
+        if not targets:
+            return "#1E293B"
+        ref = targets[0]
+        explicit = ref.model.data.get("text_color")
+        if explicit:
+            return str(explicit)
+        if ref.model.kind == "shape" and hasattr(ref, "_effective_text_colors"):
+            try:
+                return ref._effective_text_colors()[0].name()
+            except Exception:
+                pass
+        return "#0F172A" if ref.model.kind == "callout" else "#1E293B"
+
     def update_for_selection(self, items: list[BaseBoardGraphicsItem]) -> None:
         from archboard.canvas.items import resolve_text_align
 
@@ -543,6 +586,8 @@ class ContextSelectionBar(QFrame):
 
         has_color = bool(kinds & {"stroke", "shape", "connector", "revcloud", "callout", "text", "sticky", "frame"})
         has_fill = bool(kinds & {"shape", "revcloud", "callout", "sticky", "frame"})
+        text_color_targets = self._text_color_targets(items)
+        has_text_color = bool(text_color_targets)
         text_bearing = [
             g for g in items
             if g.model.kind in ("sticky", "text", "callout")
@@ -565,6 +610,7 @@ class ContextSelectionBar(QFrame):
 
         self.btn_color.setVisible(has_color)
         self.btn_fill.setVisible(has_fill)
+        self.btn_text_color.setVisible(has_text_color)
         self.font_stepper.setVisible(has_font)
         for abtn in self._text_align_btns.values():
             abtn.setVisible(has_font)
@@ -583,6 +629,9 @@ class ContextSelectionBar(QFrame):
         if has_fill:
             fcol = first.model.data.get("bg_color") or first.model.data.get("fill_color") or "transparent"
             self.btn_fill.setIcon(make_color_swatch_icon(str(fcol), size=18, dark_mode=self._dark_mode))
+        if has_text_color:
+            tcol_hex = self._resolve_selection_text_color(items)
+            self.btn_text_color.setIcon(make_text_color_icon(tcol_hex, size=18, dark_mode=self._dark_mode))
 
         self.btn_crop.setChecked(first.is_crop_mode() if has_crop else False)
         all_locked = all(g.model.locked for g in items)
@@ -710,6 +759,47 @@ class ContextSelectionBar(QFrame):
             after.append(m)
         self.board_scene.push_modify_command(before, after, "Change Fill")
         self.btn_fill.setIcon(make_color_swatch_icon(hex_c, size=18, dark_mode=self._dark_mode))
+
+    def apply_text_color(self, hex_c: str) -> None:
+        """Apply interior text color to selected Sticky/TextBox, Callout, Geometry Shapes (and co-selected Text)."""
+        if not self._items or not hex_c:
+            return
+        targets = [
+            g for g in self._items
+            if not g.model.locked
+            and (
+                g.model.kind in ("sticky", "callout", "text")
+                or (g.model.kind == "shape" and g.model.data.get("shape_type") in ("rect", "ellipse"))
+            )
+        ]
+        if not targets:
+            return
+        before = [copy.deepcopy(g.model) for g in targets]
+        after = []
+        for g in targets:
+            m = copy.deepcopy(g.model)
+            if m.kind == "text":
+                m.data["color"] = hex_c
+            else:
+                m.data["text_color"] = hex_c
+            after.append(m)
+        if any(b.to_dict() != a.to_dict() for b, a in zip(before, after)):
+            self.board_scene.push_modify_command(before, after, "Change Text Color")
+        self.btn_text_color.setIcon(make_text_color_icon(hex_c, size=18, dark_mode=self._dark_mode))
+
+    def _change_text_color(self) -> None:
+        if not self._items:
+            return
+        cur = self._resolve_selection_text_color(self._items)
+        hex_c = MaterialColorDialog.pick_color(
+            cur,
+            parent=self,
+            dark_mode=self._dark_mode,
+            allow_transparent=False,
+        )
+        if not hex_c:
+            return
+        self.apply_text_color(hex_c)
 
     def _change_font_size(self, val: int) -> None:
         if not self._items:

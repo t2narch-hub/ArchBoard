@@ -72,6 +72,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     # Contextual Bar & Actions
     "ctx.color": {"vi": "Màu", "en": "Color"},
     "ctx.fill": {"vi": "Nền", "en": "Fill"},
+    "ctx.text_color": {"vi": "Màu chữ", "en": "Text Color"},
     "ctx.width": {"vi": "Độ dày", "en": "Width"},
     "ctx.opacity": {"vi": "Độ mờ", "en": "Opacity"},
     "ctx.font_size": {"vi": "Cỡ chữ", "en": "Font"},
