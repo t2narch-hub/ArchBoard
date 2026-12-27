@@ -368,13 +368,13 @@ class MaterialColorDialog(QDialog):
         self._refresh_all_controls()
 
     def _apply_dialog_style(self) -> None:
-        bg = "#252932" if self._dark else "#ECEFF4"
-        card = "#2D333E" if self._dark else "#F6F8FB"
-        border = "#3F4756" if self._dark else "#C5CFDE"
-        fg = "#E8ECF2" if self._dark else "#1F242D"
-        muted = "#98A4B8" if self._dark else "#5B6576"
-        input_bg = "#1E222A" if self._dark else "#FFFFFF"
-        hover = "#384050" if self._dark else "#DCE4F0"
+        bg = "#41454C" if self._dark else "#ECEFF4"
+        card = "#4B5058" if self._dark else "#F6F8FB"
+        border = "#686F7A" if self._dark else "#C5CFDE"
+        fg = "#F3F5F8" if self._dark else "#1F242D"
+        muted = "#CFD5DF" if self._dark else "#5B6576"
+        input_bg = "#3A3E44" if self._dark else "#FFFFFF"
+        hover = "#595F69" if self._dark else "#DCE4F0"
         primary = "#1A73E8"
         primary_h = "#1557B0"
 

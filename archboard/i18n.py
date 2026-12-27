@@ -116,6 +116,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
 
     # Background presets
     "bg.plain": {"vi": "Trắng trơn", "en": "Plain White"},
+    "bg.plain_grey": {"vi": "Xám trơn (Plain Grey)", "en": "Plain Grey"},
     "bg.dot_grid": {"vi": "Lưới chấm bi (Dot Grid)", "en": "Dot Grid"},
     "bg.square_grid": {"vi": "Lưới ô vuông (Grid)", "en": "Square Grid"},
     "bg.warm_paper": {"vi": "Giấy phác thảo ấm", "en": "Warm Sketch Paper"},

@@ -23,7 +23,7 @@ def make_tool_icon(name: str, dark_mode: bool = False, size: int = 24, color_ove
     s = size / 24.0
     p.scale(s, s)
 
-    fg = QColor(color_override) if color_override else (QColor("#E8ECF2") if dark_mode else QColor("#1F242D"))
+    fg = QColor(color_override) if color_override else (QColor("#F3F5F8") if dark_mode else QColor("#1F242D"))
     accent = QColor("#8AB4F8") if dark_mode else QColor("#1A73E8")
     danger = QColor("#F28B82") if dark_mode else QColor("#D93025")
 
@@ -418,7 +418,7 @@ def make_bg_chip_icon(bg_key: str, size: int = 18) -> QIcon:
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     r = QRectF(1, 1, size - 2, size - 2)
     p.setBrush(QBrush(QColor(preset.bg_hex)))
-    p.setPen(QPen(QColor("#495160") if preset.is_dark else QColor("#94A3B8"), 1.0))
+    p.setPen(QPen(QColor("#686F7A") if preset.is_dark else QColor("#94A3B8"), 1.0))
     p.drawRoundedRect(r, 4, 4)
 
     if preset.pattern == "dots":

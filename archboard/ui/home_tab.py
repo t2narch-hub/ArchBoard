@@ -56,9 +56,9 @@ class _BoardCardDelegate(QStyledItemDelegate):
 
         rect = QRectF(option.rect).adjusted(5.0, 5.0, -5.0, -5.0)
         if self.dark_mode:
-            card_bg = QColor("#283A52") if selected else (QColor("#38404E") if hovered else QColor("#323843"))
-            border_col = QColor("#8AB4F8") if selected else (QColor("#62728A") if hovered else QColor("#495160"))
-            title_col = QColor("#E8ECF2")
+            card_bg = QColor("#324E70") if selected else (QColor("#545A63") if hovered else QColor("#4B5058"))
+            border_col = QColor("#8AB4F8") if selected else (QColor("#788190") if hovered else QColor("#686F7A"))
+            title_col = QColor("#F3F5F8")
         else:
             card_bg = QColor("#E4EEFC") if selected else (QColor("#EDF2F9") if hovered else QColor("#FFFFFF"))
             border_col = QColor("#1A73E8") if selected else (QColor("#A3B8D8") if hovered else QColor("#D2DCEB"))
@@ -90,7 +90,7 @@ class _BoardCardDelegate(QStyledItemDelegate):
                 painter.drawPixmap(thumb_rect.toRect(), scaled, scaled.rect().adjusted(sx, sy, -sx, -sy))
                 painter.restore()
 
-        thumb_border = QColor("#495160") if self.dark_mode else QColor("#CFD9E7")
+        thumb_border = QColor("#686F7A") if self.dark_mode else QColor("#CFD9E7")
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(thumb_border, 1.0))
         painter.drawRoundedRect(thumb_rect, 10.0, 10.0)
@@ -120,14 +120,14 @@ class _BoardCardDelegate(QStyledItemDelegate):
             pill_h = 20.0
             pill_rect = QRectF(rect.left() + 12.0, title_rect.bottom() + 4.0, pill_w, pill_h)
             if badge_kind == "drive":
-                pbg = QColor("#1F4D7A") if self.dark_mode else QColor("#D3E3FD")
-                pfg = QColor("#C2E7FF") if self.dark_mode else QColor("#0B57D0")
+                pbg = QColor("#2B5E94") if self.dark_mode else QColor("#D3E3FD")
+                pfg = QColor("#E0F0FF") if self.dark_mode else QColor("#0B57D0")
             elif badge_kind == "folder":
-                pbg = QColor("#3A3554") if self.dark_mode else QColor("#E8E4FA")
-                pfg = QColor("#C4B5FD") if self.dark_mode else QColor("#5B21B6")
+                pbg = QColor("#4C456B") if self.dark_mode else QColor("#E8E4FA")
+                pfg = QColor("#DDD6FE") if self.dark_mode else QColor("#5B21B6")
             else:
-                pbg = QColor("#3E4552") if self.dark_mode else QColor("#E5EBF3")
-                pfg = QColor("#CBD5E1") if self.dark_mode else QColor("#475569")
+                pbg = QColor("#595F69") if self.dark_mode else QColor("#E5EBF3")
+                pfg = QColor("#E2E7F0") if self.dark_mode else QColor("#475569")
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QBrush(pbg))
             painter.drawRoundedRect(pill_rect, 10.0, 10.0)

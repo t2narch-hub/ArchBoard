@@ -36,11 +36,11 @@ def _apply_pill_shadow(widget: QFrame, dark_mode: bool = False) -> None:
 def _style_popup_menu(menu: QMenu, dark_mode: bool) -> None:
     if dark_mode:
         menu.setStyleSheet(
-            "QMenu { background-color: #2B303A; color: #E8ECF2; border: 1px solid #495160; "
+            "QMenu { background-color: #4B5058; color: #F3F5F8; border: 1px solid #686F7A; "
             "border-radius: 12px; padding: 6px; }"
             "QMenu::item { padding: 8px 14px; border-radius: 8px; font-size: 13px; }"
-            "QMenu::item:selected { background-color: #36455A; color: #C2E7FF; }"
-            "QMenu::separator { height: 1px; background: #434B59; margin: 4px 8px; }"
+            "QMenu::item:selected { background-color: #3B5878; color: #E0F0FF; }"
+            "QMenu::separator { height: 1px; background: #646B76; margin: 4px 8px; }"
         )
     else:
         menu.setStyleSheet(
@@ -199,7 +199,7 @@ class FloatingToolDock(QFrame):
         line = QFrame()
         line.setFrameShape(QFrame.Shape.VLine)
         line.setFixedSize(1, 24)
-        line.setStyleSheet(f"background-color: {'#495160' if self._dark_mode else '#C9D3E2'}; border: none;")
+        line.setStyleSheet(f"background-color: {'#686F7A' if self._dark_mode else '#C9D3E2'}; border: none;")
         self._dividers.append(line)
         return line
 
@@ -233,7 +233,7 @@ class FloatingToolDock(QFrame):
     def refresh_theme(self, dark_mode: bool) -> None:
         self._dark_mode = dark_mode
         _apply_pill_shadow(self, dark_mode)
-        div_col = "#495160" if dark_mode else "#C9D3E2"
+        div_col = "#686F7A" if dark_mode else "#C9D3E2"
         for d in self._dividers:
             d.setStyleSheet(f"background-color: {div_col}; border: none;")
         for key, btn in self._buttons.items():
@@ -470,7 +470,7 @@ class ContextSelectionBar(QFrame):
         line = QFrame()
         line.setFrameShape(QFrame.Shape.VLine)
         line.setFixedSize(1, 22)
-        line.setStyleSheet(f"background-color: {'#495160' if self._dark_mode else '#C9D3E2'}; border: none;")
+        line.setStyleSheet(f"background-color: {'#686F7A' if self._dark_mode else '#C9D3E2'}; border: none;")
         self._dividers.append(line)
         return line
 
@@ -488,7 +488,7 @@ class ContextSelectionBar(QFrame):
     def refresh_theme(self, dark_mode: bool) -> None:
         self._dark_mode = dark_mode
         _apply_pill_shadow(self, dark_mode)
-        div_col = "#495160" if dark_mode else "#C9D3E2"
+        div_col = "#686F7A" if dark_mode else "#C9D3E2"
         for d in self._dividers:
             d.setStyleSheet(f"background-color: {div_col}; border: none;")
         self.font_stepper.refresh_theme(dark_mode)
@@ -1042,11 +1042,11 @@ class FloatingFindBar(QFrame):
         self.count_lbl.setVisible(True)
         if has_hits:
             self.count_lbl.setText(f"{active_index + 1} / {total}")
-            bg = "#1F4D7A" if self._dark_mode else "#D3E3FD"
-            fg = "#C2E7FF" if self._dark_mode else "#0B57D0"
+            bg = "#2B5E94" if self._dark_mode else "#D3E3FD"
+            fg = "#E0F0FF" if self._dark_mode else "#0B57D0"
         else:
             self.count_lbl.setText("0 / 0")
-            bg = "#4F2323" if self._dark_mode else "#FADBD8"
+            bg = "#5F2D2D" if self._dark_mode else "#FADBD8"
             fg = "#FCA5A5" if self._dark_mode else "#B91C1C"
         self.count_lbl.setStyleSheet(
             f"background-color: {bg}; color: {fg}; border-radius: 11px; "
@@ -1055,9 +1055,9 @@ class FloatingFindBar(QFrame):
 
     def refresh_theme(self, dark_mode: bool) -> None:
         self._dark_mode = dark_mode
-        fg = "#E8ECF2" if dark_mode else "#1F242D"
-        muted = "#A6B0BF" if dark_mode else "#555E6D"
-        div_col = "#495160" if dark_mode else "#C9D3E2"
+        fg = "#F3F5F8" if dark_mode else "#1F242D"
+        muted = "#CFD5DF" if dark_mode else "#555E6D"
+        div_col = "#686F7A" if dark_mode else "#C9D3E2"
         self._divider.setStyleSheet(f"background-color: {div_col}; border: none;")
         self.icon_lbl.setPixmap(make_tool_icon("search", dark_mode=dark_mode, size=18, color_override=muted).pixmap(18, 18))
         self.input_edit.setStyleSheet(

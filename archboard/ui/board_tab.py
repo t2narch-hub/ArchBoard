@@ -258,7 +258,7 @@ class BoardTab(QWidget):
         line = QFrame()
         line.setFrameShape(QFrame.Shape.VLine)
         line.setFixedSize(1, 22)
-        line.setStyleSheet(f"background-color: {'#495160' if self._dark_mode else '#C9D3E2'}; border: none;")
+        line.setStyleSheet(f"background-color: {'#686F7A' if self._dark_mode else '#C9D3E2'}; border: none;")
         self._dividers.append(line)
         return line
 
@@ -561,14 +561,14 @@ class BoardTab(QWidget):
         self._last_sync_detail = detail
         if self._dark_mode:
             colors = {
-                "local_only": ("#3A404B", "#D2D8E2"),
-                "saved_local": ("#234232", "#8BD8A4"),
-                "pending": ("#4A3E1D", "#FDE047"),
-                "syncing": ("#1F4D7A", "#C2E7FF"),
-                "synced": ("#234232", "#8BD8A4"),
-                "offline": ("#4C311D", "#FDBA74"),
-                "conflict": ("#4F2323", "#FCA5A5"),
-                "error": ("#4F2323", "#FCA5A5"),
+                "local_only": ("#595F69", "#E2E7F0"),
+                "saved_local": ("#2B4F3C", "#8BD8A4"),
+                "pending": ("#574A24", "#FDE047"),
+                "syncing": ("#2B5E94", "#E0F0FF"),
+                "synced": ("#2B4F3C", "#8BD8A4"),
+                "offline": ("#5A3C24", "#FDBA74"),
+                "conflict": ("#5F2D2D", "#FCA5A5"),
+                "error": ("#5F2D2D", "#FCA5A5"),
             }
         else:
             colors = {
@@ -705,7 +705,7 @@ class BoardTab(QWidget):
         self._dark_mode = dark_mode
         _pill_shadow(self.top_left_pill, dark_mode)
         _pill_shadow(self.top_right_pill, dark_mode)
-        div_col = "#495160" if dark_mode else "#C9D3E2"
+        div_col = "#686F7A" if dark_mode else "#C9D3E2"
         for d in self._dividers:
             d.setStyleSheet(f"background-color: {div_col}; border: none;")
 

@@ -257,13 +257,13 @@ class SettingsDialog(QDialog):
         layout.setSpacing(16)
 
         # Header title
-        hdr_col = "#E8ECF2" if self._dark else "#1F242D"
+        hdr_col = "#F3F5F8" if self._dark else "#1F242D"
         hdr = QLabel(tr("settings.title"))
         hdr.setStyleSheet(f"font-size: 18px; font-weight: 700; color: {hdr_col}; background: transparent;")
         layout.addWidget(hdr)
 
         # Material 3 Full-Width Segmented Pill Tab Bar (matches preview 100%)
-        seg_bg = "#3A404B" if self._dark else "#E3E9F2"
+        seg_bg = "#595F69" if self._dark else "#E3E9F2"
         seg_bar = QFrame()
         seg_bar.setFixedHeight(44)
         seg_bar.setStyleSheet(f"QFrame {{ background-color: {seg_bg}; border-radius: 22px; }}")
@@ -335,7 +335,7 @@ class SettingsDialog(QDialog):
 
         ver_row = QHBoxLayout()
         ver_row.setSpacing(12)
-        muted_col = "#A6B0BF" if self._dark else "#555E6D"
+        muted_col = "#CFD5DF" if self._dark else "#555E6D"
         self.version_lbl = QLabel(f"ArchBoard {current_version_label()}")
         self.version_lbl.setStyleSheet(
             f"color: {muted_col}; font-size: 13px; font-weight: 600; background: transparent;"
@@ -452,9 +452,9 @@ class SettingsDialog(QDialog):
 
     def _switch_tab(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
-        active_bg = "#2F343D" if self._dark else "#F6F8FB"
+        active_bg = "#4B5058" if self._dark else "#F6F8FB"
         active_fg = "#8AB4F8" if self._dark else "#1A73E8"
-        idle_fg = "#A6B0BF" if self._dark else "#555E6D"
+        idle_fg = "#CFD5DF" if self._dark else "#555E6D"
         active_qss = (
             f"QPushButton {{ background-color: {active_bg}; color: {active_fg}; border: none; "
             f"border-radius: 18px; font-weight: 600; font-size: 13px; }}"
@@ -475,7 +475,7 @@ class SettingsDialog(QDialog):
 
     def _refresh_oauth_status(self) -> None:
         secret = self.oauth.client_secret_path()
-        muted_col = "#A6B0BF" if self._dark else "#555E6D"
+        muted_col = "#CFD5DF" if self._dark else "#555E6D"
         if secret:
             secret_str = str(secret)
             is_builtin = "_MEI" in secret_str or secret.parent.name == "assets"
@@ -738,13 +738,13 @@ class NewBoardDialog(QDialog):
         from PySide6.QtCore import QSize
         from PySide6.QtWidgets import QFrame
 
-        bg = "#252932" if dark_mode else "#ECEFF4"
-        card_bg = "#2D333E" if dark_mode else "#F6F8FB"
-        border = "#3F4756" if dark_mode else "#C5CFDE"
-        fg = "#E8ECF2" if dark_mode else "#1F242D"
-        muted = "#98A4B8" if dark_mode else "#5B6576"
-        input_bg = "#1E222A" if dark_mode else "#FFFFFF"
-        sel_bg = "#1F3654" if dark_mode else "#DBEAFE"
+        bg = "#41454C" if dark_mode else "#ECEFF4"
+        card_bg = "#4B5058" if dark_mode else "#F6F8FB"
+        border = "#686F7A" if dark_mode else "#C5CFDE"
+        fg = "#F3F5F8" if dark_mode else "#1F242D"
+        muted = "#CFD5DF" if dark_mode else "#5B6576"
+        input_bg = "#3A3E44" if dark_mode else "#FFFFFF"
+        sel_bg = "#2B5E94" if dark_mode else "#DBEAFE"
         sel_border = "#8AB4F8" if dark_mode else "#1A73E8"
         hover_bg = "#353C4A" if dark_mode else "#E2E8F0"
 
@@ -994,13 +994,13 @@ class UpdateDialog(QDialog):
         self.setModal(True)
         self.setFixedWidth(520)
 
-        bg = "#252932" if dark_mode else "#ECEFF4"
-        card_bg = "#2D333E" if dark_mode else "#F6F8FB"
-        border = "#3F4756" if dark_mode else "#C5CFDE"
-        fg = "#E8ECF2" if dark_mode else "#1F242D"
-        muted = "#98A4B8" if dark_mode else "#5B6576"
+        bg = "#41454C" if dark_mode else "#ECEFF4"
+        card_bg = "#4B5058" if dark_mode else "#F6F8FB"
+        border = "#686F7A" if dark_mode else "#C5CFDE"
+        fg = "#F3F5F8" if dark_mode else "#1F242D"
+        muted = "#CFD5DF" if dark_mode else "#5B6576"
         accent = "#8AB4F8" if dark_mode else "#1A73E8"
-        badge_bg = "#1E3A5F" if dark_mode else "#D3E3FD"
+        badge_bg = "#2B5E94" if dark_mode else "#D3E3FD"
         safe_bg = "#1F362B" if dark_mode else "#E6F4EA"
         safe_bd = "#2E5B45" if dark_mode else "#B7DFC3"
         safe_fg = "#8BD8A4" if dark_mode else "#137333"

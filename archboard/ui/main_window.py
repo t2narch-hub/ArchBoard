@@ -75,8 +75,8 @@ class _WorkspaceCornerOverlay(QWidget):
         if w <= 2.0 or h <= 2.0:
             return
 
-        chrome_bg = QColor("#1F2329") if self._dark_mode else QColor("#DCE2EC")
-        border_col = QColor("#3E4654") if self._dark_mode else QColor("#BCC8DC")
+        chrome_bg = QColor("#3A3E44") if self._dark_mode else QColor("#DCE2EC")
+        border_col = QColor("#606773") if self._dark_mode else QColor("#BCC8DC")
 
         outer = QPainterPath()
         outer.addRect(QRectF(0.0, 0.0, w, h))
@@ -187,7 +187,7 @@ class MaterialTabContainer(QWidget):
         self.tab_strip.set_tab_icon_name(index, icon_name)
 
     def refresh_theme(self, dark_mode: bool) -> None:
-        chrome_bg = "#1F2329" if dark_mode else "#DCE2EC"
+        chrome_bg = "#3A3E44" if dark_mode else "#DCE2EC"
         self.setStyleSheet(f"QWidget#AppChromeContainer {{ background-color: {chrome_bg}; }}")
         self.tab_strip.refresh_theme(dark_mode)
         self.workspace_host.refresh_theme(dark_mode)

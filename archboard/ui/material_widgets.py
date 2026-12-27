@@ -59,12 +59,12 @@ class _MaterialMenuPopup(QWidget):
             if child.widget():
                 child.widget().deleteLater()
 
-        bg_card = "#2F343D" if dark_mode else "#F6F8FB"
-        border_card = "#495160" if dark_mode else "#C9D3E2"
-        text_col = "#E8ECF2" if dark_mode else "#1F242D"
-        hover_bg = "rgba(138, 180, 248, 0.14)" if dark_mode else "rgba(26, 115, 232, 0.09)"
-        active_bg = "#1F4D7A" if dark_mode else "#D0E1FC"
-        active_fg = "#D2E8FF" if dark_mode else "#08306B"
+        bg_card = "#4B5058" if dark_mode else "#F6F8FB"
+        border_card = "#686F7A" if dark_mode else "#C9D3E2"
+        text_col = "#F3F5F8" if dark_mode else "#1F242D"
+        hover_bg = "rgba(138, 180, 248, 0.16)" if dark_mode else "rgba(26, 115, 232, 0.09)"
+        active_bg = "#2B5E94" if dark_mode else "#D0E1FC"
+        active_fg = "#E0F0FF" if dark_mode else "#08306B"
 
         self.card.setStyleSheet(
             f"QFrame#MaterialMenuPopup {{ background-color: {bg_card}; border: 1px solid {border_card}; border-radius: 16px; }}"
@@ -229,11 +229,11 @@ class MaterialDropdown(QPushButton):
 
     def refresh_theme(self, dark_mode: bool) -> None:
         self._dark_mode = dark_mode
-        bg = "#3A404B" if dark_mode else "#E8EDF5"
-        border = "#495160" if dark_mode else "#C9D3E2"
+        bg = "#595F69" if dark_mode else "#E8EDF5"
+        border = "#686F7A" if dark_mode else "#C9D3E2"
         hover_border = "#8AB4F8" if dark_mode else "#1A73E8"
-        hover_bg = "rgba(138, 180, 248, 0.14)" if dark_mode else "rgba(26, 115, 232, 0.08)"
-        text_col = "#E8ECF2" if dark_mode else "#1F242D"
+        hover_bg = "rgba(138, 180, 248, 0.16)" if dark_mode else "rgba(26, 115, 232, 0.08)"
+        text_col = "#F3F5F8" if dark_mode else "#1F242D"
         radius = "19px" if self._pill_style else "12px"
         self.setStyleSheet(
             f"""
@@ -250,7 +250,7 @@ class MaterialDropdown(QPushButton):
             """
         )
         self._text_lbl.setStyleSheet(f"background: transparent; color: {text_col}; font-size: 13px; font-weight: 500;")
-        chev_col = "#A6B0BF" if dark_mode else "#555E6D"
+        chev_col = "#CFD5DF" if dark_mode else "#555E6D"
         self._chev_lbl.setPixmap(make_tool_icon("chevron_down", dark_mode=dark_mode, size=16, color_override=chev_col).pixmap(16, 16))
 
     def _open_popup(self) -> None:
@@ -333,7 +333,7 @@ class MaterialStepper(QFrame):
 
     def refresh_theme(self, dark_mode: bool) -> None:
         self._dark_mode = dark_mode
-        fg = "#E8ECF2" if dark_mode else "#1F242D"
+        fg = "#F3F5F8" if dark_mode else "#1F242D"
         self.val_lbl.setStyleSheet(f"background: transparent; color: {fg}; font-size: 13px; font-weight: 600;")
         self.btn_dec.setIcon(make_tool_icon("minus", dark_mode=dark_mode, size=14))
         self.btn_inc.setIcon(make_tool_icon("plus", dark_mode=dark_mode, size=14))
@@ -396,9 +396,9 @@ class MaterialSwitch(QWidget):
             p.setBrush(QBrush(thumb_col))
             p.drawEllipse(QRectF(tx, ty, thumb_d, thumb_d))
         else:
-            track_col = QColor("#3A404B") if self._dark_mode else QColor("#DCE2EC")
-            border_col = QColor("#7C8799") if self._dark_mode else QColor("#8D99AE")
-            thumb_col = QColor("#A6B0BF") if self._dark_mode else QColor("#64748B")
+            track_col = QColor("#595F69") if self._dark_mode else QColor("#DCE2EC")
+            border_col = QColor("#8D96A5") if self._dark_mode else QColor("#8D99AE")
+            thumb_col = QColor("#CFD5DF") if self._dark_mode else QColor("#64748B")
             p.setPen(QPen(border_col, 1.5))
             p.setBrush(QBrush(track_col))
             p.drawRoundedRect(r, rad, rad)
@@ -519,13 +519,13 @@ class _MaterialTabChip(QFrame):
     def _apply_style(self) -> None:
         dark = self._dark_mode
         if self._active:
-            bg = "#2F343D" if dark else "#F6F8FB"
-            fg = "#E8ECF2" if dark else "#1F242D"
+            bg = "#4B5058" if dark else "#F6F8FB"
+            fg = "#F3F5F8" if dark else "#1F242D"
             weight = "600"
             icon_col = "#8AB4F8" if (dark and self._icon_name == "board") else ("#1A73E8" if (not dark and self._icon_name == "board") else fg)
         else:
-            bg = ("#2C313A" if dark else "#CFD7E4") if self._hovered else "transparent"
-            fg = "#A6B0BF" if dark else "#555E6D"
+            bg = ("#444951" if dark else "#CFD7E4") if self._hovered else "transparent"
+            fg = "#CFD5DF" if dark else "#555E6D"
             weight = "500"
             icon_col = fg
 
@@ -543,7 +543,7 @@ class _MaterialTabChip(QFrame):
             f"background: transparent; color: {fg}; font-size: 13px; font-weight: {weight};"
         )
         if self._close_btn is not None:
-            c_fg = "#A6B0BF" if dark else "#555E6D"
+            c_fg = "#CFD5DF" if dark else "#555E6D"
             c_hover = "rgba(255, 255, 255, 0.14)" if dark else "rgba(15, 23, 42, 0.10)"
             c_press = "rgba(255, 255, 255, 0.22)" if dark else "rgba(15, 23, 42, 0.16)"
             self._close_btn.setIcon(make_tool_icon("close", dark_mode=dark, size=13, color_override=c_fg))
@@ -707,11 +707,11 @@ class MaterialTabStrip(QFrame):
 
     def refresh_theme(self, dark_mode: bool) -> None:
         self._dark_mode = dark_mode
-        bg = "#1F2329" if dark_mode else "#DCE2EC"
-        border = "#333A46" if dark_mode else "#C9D3E2"
-        hover = "#2C313A" if dark_mode else "#CFD7E4"
-        fg = "#E8ECF2" if dark_mode else "#1F242D"
-        muted = "#A6B0BF" if dark_mode else "#555E6D"
+        bg = "#3A3E44" if dark_mode else "#DCE2EC"
+        border = "#606773" if dark_mode else "#C9D3E2"
+        hover = "#444951" if dark_mode else "#CFD7E4"
+        fg = "#F3F5F8" if dark_mode else "#1F242D"
+        muted = "#CFD5DF" if dark_mode else "#555E6D"
         self.setStyleSheet(
             f"MaterialTabStrip {{ background-color: {bg}; border: none; }}"
         )
