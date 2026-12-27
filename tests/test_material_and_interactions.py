@@ -1167,7 +1167,7 @@ def test_context_bar_text_color_for_sticky_shape_and_callout(qapp, tmp_path: Pat
     from archboard.ui.toolbars import ContextSelectionBar
 
     board_dir, doc = create_board_package(tmp_path, "Text Color Test")
-    scene = ArchBoardScene(doc, board_dir)
+    scene = BoardScene(doc, board_dir)
     ctx = ContextSelectionBar(scene, dark_mode=False)
 
     sticky = BoardItem(
