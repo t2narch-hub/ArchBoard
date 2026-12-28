@@ -167,10 +167,33 @@ export const BottomToolbar: React.FC<BottomToolbarProps> = ({
 // Top Floating Context Selection Bar
 // ------------------------------------------------------------------
 
+const TEXT_COLOR_PALETTE = [
+  '#0F172A',
+  '#334155',
+  '#64748B',
+  '#E2E8F0',
+  '#FFFFFF',
+  '#DC2626',
+  '#EA580C',
+  '#D97706',
+  '#16A34A',
+  '#0D9488',
+  '#2563EB',
+  '#4F46E5',
+  '#7C3AED',
+  '#DB2777',
+  '#0284C7',
+];
+
+function safeHexInput(val: string, fallback = '#0F172A'): string {
+  return /^#[0-9a-fA-F]{6}$/.test(val) ? val : fallback;
+}
+
 interface ContextBarProps {
   selectedItems: BoardItem[];
   onChangeColor: (hex: string) => void;
   onChangeFill: (hex: string) => void;
+  onChangeTextColor: (hex: string) => void;
   onChangeFontSize: (size: number) => void;
   onChangeTextAlign: (align: TextAlignMode) => void;
   onChangeOpacity: (op: number) => void;
@@ -186,6 +209,7 @@ export const ContextBar: React.FC<ContextBarProps> = ({
   selectedItems,
   onChangeColor,
   onChangeFill,
+  onChangeTextColor,
   onChangeFontSize,
   onChangeTextAlign,
   onChangeOpacity,
@@ -196,7 +220,7 @@ export const ContextBar: React.FC<ContextBarProps> = ({
   onDelete,
   onQuickAlign,
 }) => {
-  const [openMenu, setOpenMenu] = useState<'color' | 'fill' | 'align' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'color' | 'fill' | 'textColor' | 'align' | null>(null);
 
   useEffect(() => {
     setOpenMenu(null);
@@ -206,7 +230,7 @@ export const ContextBar: React.FC<ContextBarProps> = ({
 
   const first = selectedItems[0];
   const kinds = new Set(selectedItems.map((i) => i.kind));
-  const hasColor = ['stroke', 'shape', 'connector', 'revcloud', 'callout', 'text', 'sticky', 'frame'].some((k) =>
+  const hasStrokeColor = ['stroke', 'shape', 'connector', 'revcloud', 'callout', 'frame'].some((k) =>
     kinds.has(k as BoardItem['kind']),
   );
   const hasFill = ['shape', 'revcloud', 'callout', 'sticky', 'frame'].some((k) => kinds.has(k as BoardItem['kind']));
@@ -222,9 +246,16 @@ export const ContextBar: React.FC<ContextBarProps> = ({
     ? Number(textItems[0].data.font_size ?? (textItems[0].kind === 'text' ? 18 : 14))
     : 16;
   const curAlign = hasText ? resolveTextAlign(textItems[0]) : 'left';
+  const curTextColor = hasText
+    ? String(
+        textItems[0].kind === 'text'
+          ? (textItems[0].data.color ?? '#0F172A')
+          : (textItems[0].data.text_color ?? '#0F172A'),
+      )
+    : '#0F172A';
   const allLocked = selectedItems.every((i) => i.locked);
   const curColor = String(
-    first.data.color ?? first.data.stroke_color ?? first.data.border_color ?? '#1E293B',
+    first.data.stroke_color ?? first.data.border_color ?? first.data.color ?? '#1E293B',
   );
   const curFill = String(first.data.bg_color ?? first.data.fill_color ?? 'transparent');
   const fillSwatches = ['transparent', '#FFFFFF', ...STICKY_NOTE_COLORS.map(([bg]) => bg), '#1E293B'];
@@ -232,12 +263,12 @@ export const ContextBar: React.FC<ContextBarProps> = ({
   return (
     <div className="context-bar-wrap">
       <div className="floating-pill" onClick={(e) => e.stopPropagation()}>
-        {hasColor && (
+        {hasStrokeColor && (
           <div className="dropdown-anchor">
             <button
               className="color-pill-btn"
               onClick={() => setOpenMenu(openMenu === 'color' ? null : 'color')}
-              title="Stroke / Text Color"
+              title="Stroke / Border Color"
             >
               <span className="swatch-mini" style={{ backgroundColor: curColor }} />
               <span>Color</span>
@@ -248,8 +279,9 @@ export const ContextBar: React.FC<ContextBarProps> = ({
                   {INK_PALETTE.map((hex) => (
                     <button
                       key={hex}
-                      className={`swatch-dot ${curColor === hex ? 'active' : ''}`}
+                      className={`swatch-dot ${curColor.toLowerCase() === hex.toLowerCase() ? 'active' : ''}`}
                       style={{ backgroundColor: hex }}
+                      title={hex}
                       onClick={() => {
                         onChangeColor(hex);
                         setOpenMenu(null);
@@ -257,6 +289,14 @@ export const ContextBar: React.FC<ContextBarProps> = ({
                     />
                   ))}
                 </div>
+                <label className="popover-custom-color">
+                  <input
+                    type="color"
+                    value={safeHexInput(curColor, '#1E293B')}
+                    onChange={(e) => onChangeColor(e.target.value)}
+                  />
+                  <span>Custom color…</span>
+                </label>
               </div>
             )}
           </div>
@@ -286,7 +326,7 @@ export const ContextBar: React.FC<ContextBarProps> = ({
                   {fillSwatches.map((hex) => (
                     <button
                       key={hex}
-                      className={`swatch-dot ${curFill === hex ? 'active' : ''}`}
+                      className={`swatch-dot ${curFill.toLowerCase() === hex.toLowerCase() ? 'active' : ''}`}
                       style={{
                         background:
                           hex === 'transparent'
@@ -301,6 +341,14 @@ export const ContextBar: React.FC<ContextBarProps> = ({
                     />
                   ))}
                 </div>
+                <label className="popover-custom-color">
+                  <input
+                    type="color"
+                    value={safeHexInput(curFill, '#FFFFFF')}
+                    onChange={(e) => onChangeFill(e.target.value)}
+                  />
+                  <span>Custom fill…</span>
+                </label>
               </div>
             )}
           </div>
@@ -308,6 +356,45 @@ export const ContextBar: React.FC<ContextBarProps> = ({
 
         {hasText && (
           <>
+            <div className="dropdown-anchor">
+              <button
+                className="color-pill-btn"
+                onClick={() => setOpenMenu(openMenu === 'textColor' ? null : 'textColor')}
+                title="Text Color"
+              >
+                <span className="text-color-badge">
+                  <span>A</span>
+                  <span className="text-color-bar" style={{ backgroundColor: curTextColor }} />
+                </span>
+                <span>Text</span>
+              </button>
+              {openMenu === 'textColor' && (
+                <div className="popover-menu">
+                  <div className="popover-swatches">
+                    {TEXT_COLOR_PALETTE.map((hex) => (
+                      <button
+                        key={hex}
+                        className={`swatch-dot ${curTextColor.toLowerCase() === hex.toLowerCase() ? 'active' : ''}`}
+                        style={{ backgroundColor: hex }}
+                        title={hex}
+                        onClick={() => {
+                          onChangeTextColor(hex);
+                          setOpenMenu(null);
+                        }}
+                      />
+                    ))}
+                  </div>
+                  <label className="popover-custom-color">
+                    <input
+                      type="color"
+                      value={safeHexInput(curTextColor, '#0F172A')}
+                      onChange={(e) => onChangeTextColor(e.target.value)}
+                    />
+                    <span>Custom text color…</span>
+                  </label>
+                </div>
+              )}
+            </div>
             <div className="stepper-pill" title="Font Size">
               <button onClick={() => onChangeFontSize(Math.max(8, curFontSize - 2))}>
                 <Minus size={13} />

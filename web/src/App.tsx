@@ -260,6 +260,15 @@ export function App() {
   activeTabIdRef.current = activeTabId;
   const syncTimerRef = useRef<number | null>(null);
   const syncingRef = useRef(false);
+  const editVersionRef = useRef<Map<string, number>>(new Map());
+  const isInlineEditingRef = useRef(false);
+  const pendingResyncTabsRef = useRef<Set<string>>(new Set());
+
+  const bumpEditVersion = useCallback((tid: string) => {
+    const next = (editVersionRef.current.get(tid) ?? 0) + 1;
+    editVersionRef.current.set(tid, next);
+    return next;
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -393,8 +402,9 @@ export function App() {
     return findMatchesInDocument(activeBoard.doc, findQuery);
   }, [activeBoard, findOpen, findQuery]);
 
-  // Helper to update a tab record in memory + IndexedDB
+  // Helper to update a tab record in memory + IndexedDB (keeps openTabsRef synchronously fresh)
   const persistRecord = useCallback((updated: StoredBoardRecord) => {
+    openTabsRef.current = openTabsRef.current.map((t) => (t.id === updated.id ? updated : t));
     setOpenTabs((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
     setStoredBoards((prev) => {
       const exists = prev.some((r) => r.id === updated.id);
@@ -404,14 +414,33 @@ export function App() {
     void saveStoredBoard(updated);
   }, []);
 
-  // Two-Way Sync for a Google Drive tab
+  // Two-Way Sync for a Google Drive tab (guarded against stale async overwrites & inline typing!)
+  const syncTabNowRef = useRef<(tabId?: string, silent?: boolean) => Promise<void>>(async () => {});
+  const scheduleDriveSync = useCallback((tabId: string) => {
+    if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = window.setTimeout(() => {
+      void syncTabNowRef.current(tabId, true);
+    }, 1200);
+  }, []);
+
   const syncTabNow = useCallback(
     async (tabId?: string, silent = false) => {
       const tid = tabId ?? activeTabIdRef.current;
       const tab = openTabsRef.current.find((t) => t.id === tid);
       if (!tab || tab.source !== 'drive' || !tab.driveFolderId || !driveClient) return;
-      if (syncingRef.current) return;
+      // Never run a background poll/sync while the user is actively typing inline!
+      if (silent && isInlineEditingRef.current) {
+        if (tab.dirty) pendingResyncTabsRef.current.add(tid);
+        return;
+      }
+      if (syncingRef.current) {
+        if (tab.dirty || !silent) pendingResyncTabsRef.current.add(tid);
+        return;
+      }
       syncingRef.current = true;
+      pendingResyncTabsRef.current.delete(tid);
+      const startVer = editVersionRef.current.get(tid) ?? 0;
+
       if (!silent || tab.dirty) {
         setSyncStatuses((prev) => ({ ...prev, [tid]: 'syncing' }));
       }
@@ -430,18 +459,45 @@ export function App() {
           localDirty: Boolean(tab.dirty),
           thumbnailDataUrl: thumb,
         });
+
+        const latestTab = openTabsRef.current.find((t) => t.id === tid);
+        const latestVer = editVersionRef.current.get(tid) ?? 0;
+        const editedDuringSync = latestVer !== startVer || isInlineEditingRef.current;
+
         if (result.unchanged) {
-          setSyncStatuses((prev) => ({ ...prev, [tid]: 'synced' }));
+          if (!editedDuringSync && !latestTab?.dirty) {
+            setSyncStatuses((prev) => ({ ...prev, [tid]: 'synced' }));
+          }
           if (!silent) showToast('Already up to date');
           return;
         }
+
+        if (!latestTab) return;
+
+        if (editedDuringSync) {
+          // User typed or edited while the network request was in flight!
+          // NEVER overwrite latestTab.doc with the older pre-edit snapshot.
+          const preservedRec: StoredBoardRecord = {
+            ...latestTab,
+            baseDoc: result.baseDoc,
+            driveBoardFileId: result.fileId,
+            remoteModifiedTime: result.modifiedTime,
+            lastSyncedAt: utcNowIso(),
+            dirty: true,
+          };
+          persistRecord(preservedRec);
+          setSyncStatuses((prev) => ({ ...prev, [tid]: 'dirty' }));
+          pendingResyncTabsRef.current.add(tid);
+          return;
+        }
+
         const nextRec: StoredBoardRecord = {
-          ...tab,
+          ...latestTab,
           doc: result.mergedDoc,
           baseDoc: result.baseDoc,
           driveBoardFileId: result.fileId,
           remoteModifiedTime: result.modifiedTime,
-          thumbnailDataUrl: thumb || tab.thumbnailDataUrl,
+          thumbnailDataUrl: thumb || latestTab.thumbnailDataUrl,
           lastSyncedAt: utcNowIso(),
           dirty: false,
         };
@@ -462,38 +518,36 @@ export function App() {
         }
       } finally {
         syncingRef.current = false;
+        if (pendingResyncTabsRef.current.has(tid) && !isInlineEditingRef.current) {
+          pendingResyncTabsRef.current.delete(tid);
+          scheduleDriveSync(tid);
+        }
       }
     },
-    [driveClient, persistRecord, showToast],
+    [driveClient, persistRecord, scheduleDriveSync, showToast],
   );
-
-  // Debounced auto-sync after local edits on a Drive board (1.2s)
-  const scheduleDriveSync = useCallback(
-    (tabId: string) => {
-      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
-      syncTimerRef.current = window.setTimeout(() => {
-        void syncTabNow(tabId, true);
-      }, 1200);
-    },
-    [syncTabNow],
-  );
+  syncTabNowRef.current = syncTabNow;
 
   // Lightweight background remote pull every 8s (1 tiny metadata call when unchanged)
   useEffect(() => {
     if (!activeBoard || activeBoard.source !== 'drive' || !driveClient) return;
     const interval = window.setInterval(() => {
-      void syncTabNow(activeBoard.id, true);
+      if (!isInlineEditingRef.current) {
+        void syncTabNow(activeBoard.id, true);
+      }
     }, 8_000);
     return () => window.clearInterval(interval);
   }, [activeBoard?.id, activeBoard?.source, driveClient, syncTabNow]);
 
-  // Live (uncommitted) document update during dragging/drawing
+  // Live (uncommitted) document update during dragging/drawing/typing
   const handleLiveDocChange = useCallback(
     (nextDoc: BoardDocument) => {
       const tid = activeTabIdRef.current;
+      bumpEditVersion(tid);
+      openTabsRef.current = openTabsRef.current.map((t) => (t.id === tid ? { ...t, doc: nextDoc } : t));
       setOpenTabs((prev) => prev.map((t) => (t.id === tid ? { ...t, doc: nextDoc } : t)));
     },
-    [],
+    [bumpEditVersion],
   );
 
   // Committed document mutation with Undo history + persistence + scheduled sync
@@ -503,6 +557,7 @@ export function App() {
       const curTab = openTabsRef.current.find((t) => t.id === tid);
       if (!curTab) return;
 
+      bumpEditVersion(tid);
       setHistories((prev) => {
         const h = prev[tid] ?? { past: [], future: [] };
         const past = [...h.past.slice(-49), cloneDocument(curTab.doc)];
@@ -522,7 +577,7 @@ export function App() {
         scheduleDriveSync(tid);
       }
     },
-    [persistRecord, scheduleDriveSync],
+    [bumpEditVersion, persistRecord, scheduleDriveSync],
   );
 
   const handleUndo = useCallback(() => {
@@ -531,6 +586,7 @@ export function App() {
     const h = histories[tid];
     if (!curTab || !h || h.past.length === 0) return;
 
+    bumpEditVersion(tid);
     const previous = h.past[h.past.length - 1];
     setHistories((prev) => ({
       ...prev,
@@ -545,8 +601,11 @@ export function App() {
       dirty: curTab.source === 'drive',
     };
     persistRecord(updated);
-    if (curTab.source === 'drive') scheduleDriveSync(tid);
-  }, [histories, persistRecord, scheduleDriveSync]);
+    if (curTab.source === 'drive') {
+      setSyncStatuses((prev) => ({ ...prev, [tid]: 'dirty' }));
+      scheduleDriveSync(tid);
+    }
+  }, [bumpEditVersion, histories, persistRecord, scheduleDriveSync]);
 
   const handleRedo = useCallback(() => {
     const tid = activeTabIdRef.current;
@@ -554,6 +613,7 @@ export function App() {
     const h = histories[tid];
     if (!curTab || !h || h.future.length === 0) return;
 
+    bumpEditVersion(tid);
     const next = h.future[0];
     setHistories((prev) => ({
       ...prev,
@@ -568,8 +628,11 @@ export function App() {
       dirty: curTab.source === 'drive',
     };
     persistRecord(updated);
-    if (curTab.source === 'drive') scheduleDriveSync(tid);
-  }, [histories, persistRecord, scheduleDriveSync]);
+    if (curTab.source === 'drive') {
+      setSyncStatuses((prev) => ({ ...prev, [tid]: 'dirty' }));
+      scheduleDriveSync(tid);
+    }
+  }, [bumpEditVersion, histories, persistRecord, scheduleDriveSync]);
 
   // Create New Board (Local or Google Drive)
   const handleCreateBoard = useCallback(
@@ -1061,6 +1124,16 @@ export function App() {
                 activeFindIndex={activeFindIdx}
                 onZoomChanged={setZoom}
                 onStatusToast={showToast}
+                onInlineEditingChange={(editing) => {
+                  isInlineEditingRef.current = editing;
+                  if (!editing) {
+                    const tid = activeTabIdRef.current;
+                    if (pendingResyncTabsRef.current.has(tid)) {
+                      pendingResyncTabsRef.current.delete(tid);
+                      scheduleDriveSync(tid);
+                    }
+                  }
+                }}
               />
 
               <ContextBar
@@ -1068,10 +1141,9 @@ export function App() {
                 onChangeColor={(hex) =>
                   mutateSelected((it) => {
                     const d = { ...it.data };
-                    if (it.kind === 'stroke' || it.kind === 'text') d.color = hex;
-                    else if (it.kind === 'sticky') d.text_color = hex;
+                    if (it.kind === 'stroke') d.color = hex;
                     else if (it.kind === 'frame') d.border_color = hex;
-                    else d.stroke_color = hex;
+                    else if (it.kind !== 'text' && it.kind !== 'sticky') d.stroke_color = hex;
                     return { ...it, data: d };
                   }, 'Change Color')
                 }
@@ -1082,6 +1154,20 @@ export function App() {
                     else d.fill_color = hex;
                     return { ...it, data: d };
                   }, 'Change Fill')
+                }
+                onChangeTextColor={(hex) =>
+                  mutateSelected((it) => {
+                    const d = { ...it.data };
+                    if (it.kind === 'text') d.color = hex;
+                    else if (
+                      it.kind === 'sticky' ||
+                      it.kind === 'callout' ||
+                      (it.kind === 'shape' && ['rect', 'ellipse'].includes(String(it.data.shape_type ?? 'rect')))
+                    ) {
+                      d.text_color = hex;
+                    }
+                    return { ...it, data: d };
+                  }, 'Change Text Color')
                 }
                 onChangeFontSize={(val) =>
                   mutateSelected((it) => {

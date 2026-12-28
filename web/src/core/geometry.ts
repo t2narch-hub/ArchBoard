@@ -617,6 +617,99 @@ export function computeMoveSnap(
   return { dx: bestDx, dy: bestDy, guides };
 }
 
+/**
+ * Smart bounding-box alignment snapping while scaling/resizing an object.
+ * Snaps active dragged edges ('l', 'r', 't', 'b') against surrounding objects'
+ * outer edges (left/right/top/bottom) and center lines (cx/cy).
+ */
+export function computeResizeSnap(
+  doc: BoardDocument,
+  resizingId: string,
+  proposedRect: Rect,
+  activeEdges: Set<'l' | 'r' | 't' | 'b'>,
+  threshold = 8,
+): { dx: number; dy: number; guides: AlignGuide[] } {
+  const mLeft = proposedRect.x;
+  const mRight = proposedRect.x + proposedRect.w;
+  const mTop = proposedRect.y;
+  const mBottom = proposedRect.y + proposedRect.h;
+
+  let bestDx = 0;
+  let bestXDist = threshold + 0.001;
+  let bestXGuide: AlignGuide | null = null;
+
+  let bestDy = 0;
+  let bestYDist = threshold + 0.001;
+  let bestYGuide: AlignGuide | null = null;
+
+  const snapX = activeEdges.has('l') || activeEdges.has('r');
+  const snapY = activeEdges.has('t') || activeEdges.has('b');
+
+  for (const it of doc.items) {
+    if (it.deleted || it.id === resizingId || it.kind === 'connector' || it.kind === 'stroke') continue;
+    const r = itemBoundingRect(it);
+    const tLeft = r.x;
+    const tRight = r.x + r.w;
+    const tCx = r.x + r.w * 0.5;
+    const tTop = r.y;
+    const tBottom = r.y + r.h;
+    const tCy = r.y + r.h * 0.5;
+
+    if (snapX) {
+      const mEdge = activeEdges.has('r') ? mRight : mLeft;
+      const targets: Array<[number, 'edge' | 'center']> = [
+        [tLeft, 'edge'],
+        [tRight, 'edge'],
+        [tCx, 'center'],
+      ];
+      for (const [tVal, kind] of targets) {
+        const diff = tVal - mEdge;
+        const dist = Math.abs(diff);
+        if (dist < bestXDist) {
+          bestXDist = dist;
+          bestDx = diff;
+          bestXGuide = {
+            orient: 'v',
+            coord: tVal,
+            spanA: Math.min(mTop, tTop) - 24,
+            spanB: Math.max(mBottom, tBottom) + 24,
+            kind,
+          };
+        }
+      }
+    }
+
+    if (snapY) {
+      const mEdge = activeEdges.has('b') ? mBottom : mTop;
+      const targets: Array<[number, 'edge' | 'center']> = [
+        [tTop, 'edge'],
+        [tBottom, 'edge'],
+        [tCy, 'center'],
+      ];
+      for (const [tVal, kind] of targets) {
+        const diff = tVal - mEdge;
+        const dist = Math.abs(diff);
+        if (dist < bestYDist) {
+          bestYDist = dist;
+          bestDy = diff;
+          bestYGuide = {
+            orient: 'h',
+            coord: tVal,
+            spanA: Math.min(mLeft, tLeft) - 24,
+            spanB: Math.max(mRight, tRight) + 24,
+            kind,
+          };
+        }
+      }
+    }
+  }
+
+  const guides: AlignGuide[] = [];
+  if (bestXGuide) guides.push(bestXGuide);
+  if (bestYGuide) guides.push(bestYGuide);
+  return { dx: bestDx, dy: bestDy, guides };
+}
+
 export function findMatchesInDocument(doc: BoardDocument, query: string): FindMatch[] {
   const q = query.trim().toLowerCase();
   if (!q) return [];

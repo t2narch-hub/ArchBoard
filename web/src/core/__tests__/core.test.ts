@@ -8,6 +8,7 @@ import {
 } from '../../types/board';
 import { threeWayMerge } from '../merge';
 import {
+  computeResizeSnap,
   computeTextboxWrappedSize,
   findMatchesInDocument,
   simplifyPoints,
@@ -146,5 +147,35 @@ describe('ArchBoard Web geometry, TextBox wrap & search', () => {
     const split = splitStrokeByEraser(line, 50, 0, 12);
     expect(split).not.toBeNull();
     expect(split!.length).toBe(2);
+  });
+
+  it('snaps resized outer edges against neighbor outer edges and center lines', () => {
+    const doc = normalizeDocument({
+      name: 'Resize Snap',
+      items: [
+        makeItem({ id: 'ref', x: 100, y: 100, width: 200, height: 100 }), // left=100, cx=200, right=300; top=100, cy=150, bottom=200
+        makeItem({ id: 'drag', x: 100, y: 240, width: 196, height: 80 }),
+      ],
+    });
+
+    // Right edge at 296 is within 8px of neighbor right edge (300)
+    const snapEdge = computeResizeSnap(doc, 'drag', { x: 100, y: 240, w: 196, h: 80 }, new Set(['r']), 8);
+    expect(snapEdge.dx).toBe(4);
+    expect(snapEdge.guides).toHaveLength(1);
+    expect(snapEdge.guides[0].orient).toBe('v');
+    expect(snapEdge.guides[0].coord).toBe(300);
+    expect(snapEdge.guides[0].kind).toBe('edge');
+
+    // Right edge at 197 is within 8px of neighbor horizontal center (200)
+    const snapCenter = computeResizeSnap(doc, 'drag', { x: 100, y: 240, w: 97, h: 80 }, new Set(['r']), 8);
+    expect(snapCenter.dx).toBe(3);
+    expect(snapCenter.guides[0].coord).toBe(200);
+    expect(snapCenter.guides[0].kind).toBe('center');
+
+    // Bottom edge at 197 snaps to neighbor bottom edge (200)
+    const snapBottom = computeResizeSnap(doc, 'drag', { x: 350, y: 100, w: 120, h: 97 }, new Set(['b']), 8);
+    expect(snapBottom.dy).toBe(3);
+    expect(snapBottom.guides[0].orient).toBe('h');
+    expect(snapBottom.guides[0].coord).toBe(200);
   });
 });

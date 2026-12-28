@@ -27,6 +27,7 @@ import {
   buildCssFont,
   cardinalPortPoint,
   computeMoveSnap,
+  computeResizeSnap,
   computeTextboxAutofitSize,
   computeTextboxWrappedSize,
   extractUrls,
@@ -76,6 +77,7 @@ interface InfiniteCanvasProps {
   activeFindIndex: number;
   onZoomChanged?: (zoom: number) => void;
   onStatusToast?: (msg: string) => void;
+  onInlineEditingChange?: (editing: boolean) => void;
 }
 
 type InteractionMode =
@@ -124,6 +126,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     activeFindIndex,
     onZoomChanged,
     onStatusToast,
+    onInlineEditingChange,
   },
   ref,
 ) {
@@ -151,13 +154,23 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
   const [eraserCursor, setEraserCursor] = useState<{ worldPt: Point; radius: number } | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
 
-  // Direct On-Canvas Inline Text Editing state
+  // Direct On-Canvas Inline Text Editing state (uncontrolled DOM textarea + synchronous ref guard
+  // so Vietnamese IME/UniKey/Telex never jumps or double-commits on blur + pointerDown)
   const [inlineEdit, setInlineEdit] = useState<{
+    sessionId: number;
+    itemId: string;
+    initialText: string;
+    isNew: boolean;
+    beforeDoc: BoardDocument;
+  } | null>(null);
+  const inlineEditRef = useRef<{
+    sessionId: number;
     itemId: string;
     text: string;
     isNew: boolean;
     beforeDoc: BoardDocument;
   } | null>(null);
+  const inlineSessionCounterRef = useRef(0);
   const inlineTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const docRef = useRef(doc);
@@ -168,6 +181,8 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
   sizeRef.current = size;
   const selectedIdsRef = useRef(selectedIds);
   selectedIdsRef.current = selectedIds;
+  const onInlineEditingChangeRef = useRef(onInlineEditingChange);
+  onInlineEditingChangeRef.current = onInlineEditingChange;
   const interactionRef = useRef<InteractionMode>({ type: 'idle' });
   const stickyIdxRef = useRef(0);
   const [imgTick, setImgTick] = useState(0);
@@ -184,9 +199,19 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       };
       setVp(nextVp);
       onZoomChanged?.(nextVp.zoom);
+      inlineEditRef.current = null;
       setInlineEdit(null);
+      onInlineEditingChangeRef.current?.(false);
     }
   }, [doc.board_id, doc.viewport, onZoomChanged]);
+
+  // True unmount cleanup only (empty deps so parent re-renders NEVER wipe inlineEditRef!)
+  useEffect(() => {
+    return () => {
+      inlineEditRef.current = null;
+      onInlineEditingChangeRef.current?.(false);
+    };
+  }, []);
 
   // ResizeObserver for crisp container tracking
   useEffect(() => {
@@ -448,79 +473,97 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     [insertImageFiles, updateViewport],
   );
 
-  // Commit inline text edit cleanly
+  // Commit inline text edit cleanly (guarded by inlineEditRef to prevent double-commit on pointerDown + blur)
   const commitInlineEdit = useCallback(
     (cancel = false) => {
-      if (!inlineEdit) return;
-      const { itemId, text, isNew, beforeDoc } = inlineEdit;
+      const active = inlineEditRef.current;
+      if (!active) return;
+      const domValue = inlineTextareaRef.current ? inlineTextareaRef.current.value : active.text;
+      const finalText = domValue;
+
+      // Clear ref & notify parent synchronously BEFORE React re-renders so blur/pointerDown never double-fires
+      inlineEditRef.current = null;
       setInlineEdit(null);
+      onInlineEditingChangeRef.current?.(false);
 
       if (cancel) {
-        onLiveDocChange(beforeDoc);
+        docRef.current = active.beforeDoc;
+        onLiveDocChange(active.beforeDoc);
         return;
       }
 
       const curDoc = docRef.current;
-      const item = curDoc.items.find((i) => i.id === itemId);
+      const item = curDoc.items.find((i) => i.id === active.itemId);
       if (!item) return;
 
       // Discard empty brand-new TextBox cleanly (no ghost items)
-      if (isNew && item.kind === 'text' && !text.trim()) {
-        onLiveDocChange(beforeDoc);
+      if (active.isNew && item.kind === 'text' && !finalText.trim()) {
+        docRef.current = active.beforeDoc;
+        onLiveDocChange(active.beforeDoc);
         onSelectionChange(new Set());
         return;
       }
 
       const nextItems = curDoc.items.map((it) => {
-        if (it.id !== itemId) return it;
+        if (it.id !== active.itemId) return it;
         const updated: BoardItem = {
           ...it,
           updated_at: utcNowIso(),
-          data: { ...it.data, text },
+          data: { ...it.data, text: finalText },
         };
         if (it.kind === 'text') {
           const fs = Number(it.data.font_size ?? 18);
           const bold = Boolean(it.data.bold);
           const italic = Boolean(it.data.italic);
           const dims = it.data.fixed_width
-            ? computeTextboxWrappedSize(text, fs, it.width, bold, italic)
-            : computeTextboxAutofitSize(text, fs, bold, italic);
+            ? computeTextboxWrappedSize(finalText, fs, it.width, bold, italic)
+            : computeTextboxAutofitSize(finalText, fs, bold, italic);
           updated.width = dims.w;
           updated.height = dims.h;
         }
         return updated;
       });
-      const finalItems = updateAttachedConnectors(nextItems, new Set([itemId]));
+      const finalItems = updateAttachedConnectors(nextItems, new Set([active.itemId]));
       const nextDoc: BoardDocument = { ...curDoc, updated_at: utcNowIso(), items: finalItems };
+      // Keep docRef synchronously up-to-date so immediate pointerDown clicks never read a stale doc!
+      docRef.current = nextDoc;
       onCommitDoc(nextDoc, 'Edit Text');
     },
-    [inlineEdit, onCommitDoc, onLiveDocChange, onSelectionChange],
+    [onCommitDoc, onLiveDocChange, onSelectionChange],
   );
 
-  // Live resize of TextBox while typing inline
+  // Live resize of TextBox while typing inline (does NOT feed controlled value back into textarea -> IME-safe!)
   const handleInlineTextInput = useCallback(
     (newText: string) => {
-      if (!inlineEdit) return;
-      setInlineEdit({ ...inlineEdit, text: newText });
+      const active = inlineEditRef.current;
+      if (!active) return;
+      active.text = newText;
+
       const curDoc = docRef.current;
-      const nextItems = curDoc.items.map((it) => {
-        if (it.id !== inlineEdit.itemId) return it;
-        const updated: BoardItem = { ...it, data: { ...it.data, text: newText } };
-        if (it.kind === 'text') {
-          const fs = Number(it.data.font_size ?? 18);
-          const bold = Boolean(it.data.bold);
-          const italic = Boolean(it.data.italic);
-          const dims = it.data.fixed_width
-            ? computeTextboxWrappedSize(newText, fs, it.width, bold, italic)
-            : computeTextboxAutofitSize(newText, fs, bold, italic);
-          updated.width = dims.w;
-          updated.height = dims.h;
-        }
-        return updated;
-      });
-      onLiveDocChange({ ...curDoc, items: updateAttachedConnectors(nextItems, new Set([inlineEdit.itemId])) });
+      const item = curDoc.items.find((it) => it.id === active.itemId);
+      if (!item || item.kind !== 'text') return;
+
+      const fs = Number(item.data.font_size ?? 18);
+      const bold = Boolean(item.data.bold);
+      const italic = Boolean(item.data.italic);
+      const dims = item.data.fixed_width
+        ? computeTextboxWrappedSize(newText, fs, item.width, bold, italic)
+        : computeTextboxAutofitSize(newText, fs, bold, italic);
+
+      if (Math.abs(dims.w - item.width) < 1 && Math.abs(dims.h - item.height) < 1) {
+        return;
+      }
+
+      const nextItems = curDoc.items.map((it) =>
+        it.id === active.itemId
+          ? { ...it, width: dims.w, height: dims.h, data: { ...it.data, text: newText } }
+          : it,
+      );
+      const nextDoc: BoardDocument = { ...curDoc, items: updateAttachedConnectors(nextItems, new Set([active.itemId])) };
+      docRef.current = nextDoc;
+      onLiveDocChange(nextDoc);
     },
-    [inlineEdit, onLiveDocChange],
+    [onLiveDocChange],
   );
 
   const startInlineEdit = useCallback(
@@ -534,21 +577,37 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       ) {
         return;
       }
-      setInlineEdit({
+      // If another inline editor was still open, commit it first cleanly
+      if (inlineEditRef.current) {
+        commitInlineEdit(false);
+      }
+      const initialText = String(item.data.text ?? '');
+      const sessionId = ++inlineSessionCounterRef.current;
+      const beforeDoc = beforeDocOverride ?? structuredClone(docRef.current);
+      inlineEditRef.current = {
+        sessionId,
         itemId: item.id,
-        text: String(item.data.text ?? ''),
+        text: initialText,
         isNew,
-        beforeDoc: beforeDocOverride ?? structuredClone(docRef.current),
+        beforeDoc,
+      };
+      onInlineEditingChangeRef.current?.(true);
+      setInlineEdit({
+        sessionId,
+        itemId: item.id,
+        initialText,
+        isNew,
+        beforeDoc,
       });
       setTimeout(() => {
         const ta = inlineTextareaRef.current;
-        if (ta) {
+        if (ta && inlineEditRef.current?.sessionId === sessionId) {
           ta.focus();
           if (!isNew && ta.value) ta.select();
         }
       }, 10);
     },
-    [],
+    [commitInlineEdit],
   );
 
   // Spacebar pan + Paste Screenshot (Ctrl+V) global handlers
@@ -676,7 +735,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (inlineEdit) {
+    if (inlineEditRef.current) {
       commitInlineEdit(false);
     }
     const { screenPt, worldPt, curVp } = getPointerCoords(e);
@@ -847,7 +906,9 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         updated_at: now,
         deleted: false,
       };
-      onLiveDocChange({ ...curDoc, updated_at: now, items: [...curDoc.items, item] });
+      const nextDoc: BoardDocument = { ...curDoc, updated_at: now, items: [...curDoc.items, item] };
+      docRef.current = nextDoc;
+      onLiveDocChange(nextDoc);
       onSelectionChange(new Set([item.id]));
       onToolChange('select');
       startInlineEdit(item, true, beforeDoc);
@@ -881,7 +942,9 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         updated_at: now,
         deleted: false,
       };
-      onLiveDocChange({ ...curDoc, updated_at: now, items: [...curDoc.items, item] });
+      const nextDoc: BoardDocument = { ...curDoc, updated_at: now, items: [...curDoc.items, item] };
+      docRef.current = nextDoc;
+      onLiveDocChange(nextDoc);
       onSelectionChange(new Set([item.id]));
       onToolChange('select');
       startInlineEdit(item, true, beforeDoc);
@@ -1234,8 +1297,8 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         (orig.kind === 'image' || orig.kind === 'pdf_page') &&
         ['tl', 'tr', 'bl', 'br'].includes(h) &&
         !e.shiftKey;
+      const aspect = orig.width / Math.max(1, orig.height);
       if (keepAspect) {
-        const aspect = orig.width / Math.max(1, orig.height);
         if (Math.abs(dx) >= Math.abs(dy)) {
           newH = Math.max(minSize, newW / aspect);
           if (h.includes('t')) newY = orig.y + (orig.height - newH);
@@ -1243,6 +1306,74 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
           newW = Math.max(minSize, newH * aspect);
           if (h.includes('l')) newX = orig.x + (orig.width - newW);
         }
+      }
+
+      // Smart Scale Adaptive Alignment against surrounding objects' outer edges & center lines (hold Alt to disable)
+      if (!e.altKey && Math.abs(orig.rotation % 360) < 0.5) {
+        const activeEdges = new Set<'l' | 'r' | 't' | 'b'>();
+        if (h.includes('l')) activeEdges.add('l');
+        if (h.includes('r')) activeEdges.add('r');
+        if (h.includes('t')) activeEdges.add('t');
+        if (h.includes('b')) activeEdges.add('b');
+
+        const snap = computeResizeSnap(
+          curDoc,
+          orig.id,
+          { x: newX, y: newY, w: newW, h: newH },
+          activeEdges,
+          8 / Math.max(0.4, curVp.zoom),
+        );
+
+        let guidesToShow = snap.guides;
+        if (keepAspect && (snap.dx !== 0 || snap.dy !== 0)) {
+          // Snap along the closer axis and recompute the orthogonal dimension to preserve aspect ratio
+          const useX = snap.dx !== 0 && (snap.dy === 0 || Math.abs(snap.dx) <= Math.abs(snap.dy));
+          if (useX) {
+            if (activeEdges.has('r')) {
+              newW = Math.max(minSize, newW + snap.dx);
+            } else if (activeEdges.has('l')) {
+              const nextW = Math.max(minSize, newW - snap.dx);
+              newX = newX + (newW - nextW);
+              newW = nextW;
+            }
+            newH = Math.max(minSize, newW / aspect);
+            if (activeEdges.has('t')) newY = orig.y + (orig.height - newH);
+            guidesToShow = snap.guides.filter((g) => g.orient === 'v');
+          } else {
+            if (activeEdges.has('b')) {
+              newH = Math.max(minSize, newH + snap.dy);
+            } else if (activeEdges.has('t')) {
+              const nextH = Math.max(minSize, newH - snap.dy);
+              newY = newY + (newH - nextH);
+              newH = nextH;
+            }
+            newW = Math.max(minSize, newH * aspect);
+            if (activeEdges.has('l')) newX = orig.x + (orig.width - newW);
+            guidesToShow = snap.guides.filter((g) => g.orient === 'h');
+          }
+        } else {
+          if (snap.dx !== 0) {
+            if (activeEdges.has('r')) {
+              newW = Math.max(minSize, newW + snap.dx);
+            } else if (activeEdges.has('l')) {
+              const nextW = Math.max(minSize, newW - snap.dx);
+              newX = newX + (newW - nextW);
+              newW = nextW;
+            }
+          }
+          if (snap.dy !== 0) {
+            if (activeEdges.has('b')) {
+              newH = Math.max(minSize, newH + snap.dy);
+            } else if (activeEdges.has('t')) {
+              const nextH = Math.max(minSize, newH - snap.dy);
+              newY = newY + (newH - nextH);
+              newH = nextH;
+            }
+          }
+        }
+        setAlignGuides(guidesToShow);
+      } else {
+        setAlignGuides([]);
       }
 
       // Live TextBox word-wrap & auto-height (matches ArchBoard Desktop v1.1.3 — text NEVER clips!)
@@ -1478,6 +1609,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         updated_at: utcNowIso(),
         items: curDoc.items.map((i) => (i.id === created.id ? adjusted : i)),
       };
+      docRef.current = nextDoc;
       onCommitDoc(nextDoc, `Add ${created.kind}`);
       onSelectionChange(new Set([created.id]));
       onToolChange('select');
@@ -1563,6 +1695,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
             shape_type: src.kind === 'shape' ? String(src.data.shape_type ?? 'rect') : 'rect',
             stroke_color: src.kind === 'shape' ? String(src.data.stroke_color ?? '#1A73E8') : '#1A73E8',
             fill_color: src.kind === 'shape' ? String(src.data.fill_color ?? (preset.isDark ? '#2F3645' : '#FFFFFF')) : preset.isDark ? '#2F3645' : '#FFFFFF',
+            ...(src.data.text_color ? { text_color: String(src.data.text_color) } : {}),
             stroke_width: 2.2,
             text: '',
             font_size: Number(src.data.font_size ?? 14),
@@ -1605,6 +1738,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
           updated_at: now,
           items: [...curDoc.items, conn, childNode],
         };
+        docRef.current = nextDoc;
         onCommitDoc(nextDoc, 'Add Mindmap Branch');
         onSelectionChange(new Set([childNode.id]));
         startInlineEdit(childNode, false, beforeDoc);
@@ -1737,10 +1871,12 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
 
       {inlineEdit && inlineOverlayStyle && (
         <textarea
+          key={`${inlineEdit.itemId}-${inlineEdit.sessionId}`}
           ref={inlineTextareaRef}
           className="inline-canvas-editor"
-          value={inlineEdit.text}
-          onChange={(e) => handleInlineTextInput(e.target.value)}
+          defaultValue={inlineEdit.initialText}
+          onInput={(e) => handleInlineTextInput(e.currentTarget.value)}
+          onCompositionEnd={(e) => handleInlineTextInput(e.currentTarget.value)}
           onBlur={() => commitInlineEdit(false)}
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
@@ -1762,6 +1898,9 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
             textAlign: inlineOverlayStyle.textAlign,
             whiteSpace: inlineOverlayStyle.whiteSpace,
           }}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
           spellCheck={false}
         />
       )}
