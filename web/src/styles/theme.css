@@ -107,14 +107,14 @@ textarea {
   flex-direction: column;
 }
 
-/* ---------------- Chrome / Material 3 Top Tab Strip ---------------- */
+/* ---------------- Desktop-Matched Material 3 Floating Pill Tab Strip ---------------- */
 
 .tab-strip {
-  height: 44px;
+  height: 48px;
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  padding: 0 10px 0 8px;
+  padding: 4px 10px 0 8px;
   gap: 8px;
   background: var(--bg-tabstrip);
   flex-shrink: 0;
@@ -122,8 +122,8 @@ textarea {
 
 .tab-strip-left {
   display: flex;
-  align-items: flex-end;
-  gap: 4px;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
   flex: 1;
   overflow-x: auto;
@@ -139,41 +139,37 @@ textarea {
   align-items: center;
   gap: 8px;
   padding: 0 10px 0 14px;
-  border-top-left-radius: 12px;
-  border-top-right-radius: 12px;
-  border: none;
-  background: transparent;
+  border-radius: 11px;
+  border: 1px solid transparent;
+  background: var(--bg-tab-hover);
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 500;
   cursor: pointer;
   max-width: 240px;
   min-width: 0;
-  transition: background 0.14s ease, color 0.14s ease;
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
   flex-shrink: 0;
 }
 
 .tab-item.home-tab {
-  padding: 0 14px;
+  padding: 0 16px;
 }
 
 .tab-item:hover:not(.active) {
-  background: var(--bg-tab-hover);
+  background: var(--border-subtle);
   color: var(--text-primary);
 }
 
 .tab-item.active {
-  background: var(--bg-surface);
+  background: var(--bg-surface-elevated);
   color: var(--text-primary);
   font-weight: 600;
+  border-color: var(--border-subtle);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
 }
-
-.tab-brand-icon {
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  object-fit: cover;
-  flex-shrink: 0;
+[data-theme='dark'] .tab-item.active {
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
 }
 
 .tab-title {
@@ -216,9 +212,8 @@ textarea {
 }
 
 .tab-add-btn {
-  width: 30px;
-  height: 30px;
-  margin-bottom: 3px;
+  width: 32px;
+  height: 32px;
   margin-left: 2px;
   border-radius: 50%;
   border: none;
@@ -241,7 +236,6 @@ textarea {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding-bottom: 5px;
   flex-shrink: 0;
 }
 
@@ -724,11 +718,195 @@ textarea {
 
 .context-bar-wrap {
   position: absolute;
-  top: 14px;
+  top: 72px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 32;
+  z-index: 31;
   max-width: calc(100% - 24px);
+}
+
+/* Desktop-Matched Top-Left & Top-Right Floating Canvas Pills */
+
+.top-left-pill-wrap {
+  position: absolute;
+  top: 14px;
+  left: 16px;
+  z-index: 33;
+  max-width: calc(100% - 32px);
+}
+
+.top-right-pill-wrap {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  z-index: 33;
+  max-width: calc(100% - 32px);
+}
+
+.top-action-pill {
+  background: var(--bg-surface-elevated);
+  border: 1.5px solid var(--border-strong);
+  border-radius: 26px;
+  padding: 5px 9px;
+  gap: 4px;
+  box-shadow: var(--shadow-pill);
+}
+[data-theme='dark'] .top-action-pill {
+  background: var(--bg-surface);
+}
+
+.top-pill-icon-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 18px;
+}
+
+.top-pill-sm-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 16px;
+}
+
+.tonal-action-pill {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 18px;
+  border: none;
+  background: var(--bg-tonal);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.tonal-action-pill:hover {
+  background: var(--bg-tonal-hover);
+  color: var(--accent-tonal-text);
+}
+
+.fit-pill-btn {
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 16px;
+  font-weight: 600;
+}
+
+.bg-dropdown-pill {
+  height: 36px;
+  min-width: 158px;
+  padding: 0 12px 0 11px;
+  border-radius: 18px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-tonal);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.bg-dropdown-pill:hover,
+.bg-dropdown-pill.open {
+  background: var(--bg-tonal-hover);
+  border-color: var(--accent);
+}
+
+.bg-swatch-sq {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1.2px solid rgba(15, 23, 42, 0.25);
+  flex-shrink: 0;
+}
+[data-theme='dark'] .bg-swatch-sq {
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.bg-dropdown-label {
+  flex: 1;
+  text-align: left;
+}
+
+.bg-dropdown-chevron {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.bg-dropdown-menu {
+  min-width: 196px;
+}
+
+.bg-menu-item.active {
+  background: var(--accent-tonal);
+  color: var(--accent-tonal-text);
+  font-weight: 600;
+}
+
+.sync-status-pill {
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 16px;
+  border: 1px solid transparent;
+  background: var(--bg-tonal);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.sync-status-pill:hover {
+  background: var(--bg-tonal-hover);
+  color: var(--accent-tonal-text);
+}
+
+.sync-status-pill.synced {
+  color: var(--success);
+  background: var(--success-soft);
+}
+
+.sync-status-pill.syncing {
+  color: var(--accent);
+  background: var(--accent-tonal);
+}
+
+.sync-status-pill.dirty {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.15);
+}
+[data-theme='dark'] .sync-status-pill.dirty {
+  color: #fbbf24;
+}
+
+.sync-status-pill.error {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.sync-status-pill.local {
+  cursor: default;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+.sync-status-pill.local:hover {
+  background: var(--bg-tonal);
+  color: var(--text-secondary);
 }
 
 .stepper-pill {
@@ -891,7 +1069,7 @@ textarea {
 
 .find-bar-wrap {
   position: absolute;
-  top: 14px;
+  top: 72px;
   right: 16px;
   z-index: 35;
 }

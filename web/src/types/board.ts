@@ -94,7 +94,7 @@ export const CANVAS_BACKGROUNDS: Record<string, CanvasBackgroundPreset> = {
   },
   plain: {
     key: 'plain',
-    label: 'Plain Gray',
+    label: 'Plain Grey',
     bgHex: '#F2F4F7',
     gridHex: '#DCE3EC',
     majorGridHex: '#CBD5E1',

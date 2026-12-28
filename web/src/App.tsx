@@ -44,7 +44,13 @@ import { InfiniteCanvas, InfiniteCanvasHandle } from './canvas/InfiniteCanvas';
 import { updateAttachedConnectors } from './canvas/renderer';
 import { TopTabBar } from './components/TopTabBar';
 import { HomeView } from './components/HomeView';
-import { BottomToolbar, ContextBar, FindBar, ZoomBar } from './components/BoardOverlays';
+import {
+  BoardTopLeftPill,
+  BoardTopRightPill,
+  BottomToolbar,
+  ContextBar,
+  FindBar,
+} from './components/BoardOverlays';
 import { NewBoardModal, SettingsModal } from './components/Modals';
 
 interface UndoHistory {
@@ -1086,9 +1092,6 @@ export function App() {
         darkMode={darkMode}
         onToggleTheme={() => setDarkMode((d) => !d)}
         onOpenSettings={() => setSettingsOpen(true)}
-        onOpenFind={() => setFindOpen(true)}
-        syncStatus={activeBoard ? (syncStatuses[activeBoard.id] ?? (activeBoard.source === 'drive' ? 'synced' : 'local')) : 'local'}
-        onSyncNow={() => void syncTabNow()}
         driveUser={driveUser}
         onConnectDrive={() => void handleConnectDrive()}
       />
@@ -1273,6 +1276,48 @@ export function App() {
                 }}
               />
 
+              <BoardTopLeftPill
+                canUndo={Boolean(activeHistory?.past.length)}
+                canRedo={Boolean(activeHistory?.future.length)}
+                onUndo={handleUndo}
+                onRedo={handleRedo}
+                onSaveNow={() => {
+                  if (activeBoard.source === 'drive') {
+                    void syncTabNow();
+                  } else {
+                    persistRecord({ ...activeBoard, doc: { ...activeBoard.doc, updated_at: utcNowIso() } });
+                    showToast('Saved locally');
+                  }
+                }}
+                showUploadToDrive={activeBoard.source === 'local' && Boolean(driveUser)}
+                onUploadToDrive={() => void handleUploadLocalToDrive(activeBoard)}
+                onExportPng={() => {
+                  const url = canvasRef.current?.exportPngDataUrl();
+                  if (!url) return;
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `${activeBoard.doc.name}.png`;
+                  a.click();
+                  showToast('Exported PNG');
+                }}
+                background={activeBoard.doc.background}
+                onChangeBackground={(bg) => {
+                  handleCommitDoc({ ...activeBoard.doc, background: bg, updated_at: utcNowIso() });
+                }}
+              />
+
+              <BoardTopRightPill
+                source={activeBoard.source}
+                syncStatus={syncStatuses[activeBoard.id] ?? (activeBoard.source === 'drive' ? 'synced' : 'local')}
+                onSyncNow={() => void syncTabNow()}
+                zoom={zoom}
+                onZoomOut={() => canvasRef.current?.stepZoom(1 / 1.2)}
+                onResetZoom={() => canvasRef.current?.resetZoom()}
+                onZoomIn={() => canvasRef.current?.stepZoom(1.2)}
+                onFitToContent={() => canvasRef.current?.fitToContent()}
+                onOpenFind={() => setFindOpen(true)}
+              />
+
               <BottomToolbar
                 tool={tool}
                 onToolChange={setTool}
@@ -1281,18 +1326,6 @@ export function App() {
                 strokeWidth={strokeWidth}
                 onStrokeWidthChange={setStrokeWidth}
                 onInsertImages={(files) => void canvasRef.current?.insertImageFiles(files)}
-              />
-
-              <ZoomBar
-                zoom={zoom}
-                canUndo={Boolean(activeHistory?.past.length)}
-                canRedo={Boolean(activeHistory?.future.length)}
-                onUndo={handleUndo}
-                onRedo={handleRedo}
-                onZoomIn={() => canvasRef.current?.stepZoom(1.2)}
-                onZoomOut={() => canvasRef.current?.stepZoom(1 / 1.2)}
-                onResetZoom={() => canvasRef.current?.resetZoom()}
-                onFitToContent={() => canvasRef.current?.fitToContent()}
               />
             </>
           )}

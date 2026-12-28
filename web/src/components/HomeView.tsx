@@ -67,7 +67,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       <div className="home-inner">
         <div className="home-header">
           <div className="home-brand">
-            <img src="./app_icon.png" alt="ArchBoard Web" />
+            <img src={`${import.meta.env.BASE_URL}app_icon.png`} alt="ArchBoard Web" />
             <div>
               <h1>ArchBoard Web</h1>
               <p>Infinite Whiteboard for Screenshots, Images, Mindmaps &amp; Desktop Google Drive Sync</p>

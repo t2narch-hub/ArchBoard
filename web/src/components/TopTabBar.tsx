@@ -6,13 +6,11 @@ import {
   Home,
   Moon,
   Plus,
-  RefreshCw,
-  Search,
   Settings,
   Sun,
   X,
 } from 'lucide-react';
-import { GoogleUserInfo, StoredBoardRecord, SyncStatus } from '../types/board';
+import { GoogleUserInfo, StoredBoardRecord } from '../types/board';
 
 interface TopTabBarProps {
   openTabs: StoredBoardRecord[];
@@ -24,9 +22,6 @@ interface TopTabBarProps {
   darkMode: boolean;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
-  onOpenFind: () => void;
-  syncStatus: SyncStatus;
-  onSyncNow: () => void;
   driveUser: GoogleUserInfo | null;
   onConnectDrive: () => void;
 }
@@ -41,16 +36,11 @@ export const TopTabBar: React.FC<TopTabBarProps> = ({
   darkMode,
   onToggleTheme,
   onOpenSettings,
-  onOpenFind,
-  syncStatus,
-  onSyncNow,
   driveUser,
   onConnectDrive,
 }) => {
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
-
-  const activeBoard = openTabs.find((t) => t.id === activeTabId) || null;
 
   const commitRename = (id: string) => {
     const trimmed = draftName.trim();
@@ -67,8 +57,7 @@ export const TopTabBar: React.FC<TopTabBarProps> = ({
           onClick={() => onSelectTab('home')}
           title="Home Dashboard"
         >
-          <img src="./app_icon.png" alt="ArchBoard" className="tab-brand-icon" />
-          <Home size={15} />
+          <Home size={16} />
           <span>Home</span>
         </button>
 
@@ -86,7 +75,7 @@ export const TopTabBar: React.FC<TopTabBarProps> = ({
               }}
               title="Double-click to rename board"
             >
-              {tab.source === 'drive' ? <Cloud size={14} /> : <HardDrive size={14} />}
+              {tab.source === 'drive' ? <Cloud size={15} /> : <HardDrive size={15} />}
               {isEditing ? (
                 <input
                   className="tab-rename-input"
@@ -121,45 +110,11 @@ export const TopTabBar: React.FC<TopTabBarProps> = ({
         })}
 
         <button id="btn-new-tab" className="tab-add-btn" title="New Board (Ctrl+N)" onClick={onNewBoard}>
-          <Plus size={17} />
+          <Plus size={18} />
         </button>
       </div>
 
       <div className="tab-strip-right">
-        {activeBoard && (
-          <>
-            <button className="icon-circle-btn" title="Find in Board (Ctrl+F)" onClick={onOpenFind}>
-              <Search size={16} />
-            </button>
-            {activeBoard.source === 'drive' ? (
-              <button
-                id="btn-sync-now"
-                className={`pill-btn ${syncStatus === 'synced' ? 'synced' : ''}`}
-                onClick={onSyncNow}
-                title="Two-way 3-way merge sync with Google Drive"
-              >
-                <RefreshCw size={14} className={syncStatus === 'syncing' ? 'spin' : ''} />
-                <span className="hide-sm">
-                  {syncStatus === 'syncing'
-                    ? 'Syncing...'
-                    : syncStatus === 'synced'
-                      ? 'Synced'
-                      : syncStatus === 'dirty'
-                        ? 'Sync Changes'
-                        : syncStatus === 'error'
-                          ? 'Retry Sync'
-                          : 'Drive Sync'}
-                </span>
-              </button>
-            ) : (
-              <span className="pill-btn" style={{ cursor: 'default', opacity: 0.85 }} title="Saved locally in browser IndexedDB">
-                <HardDrive size={14} />
-                <span className="hide-sm">Local</span>
-              </span>
-            )}
-          </>
-        )}
-
         {driveUser ? (
           <button className="pill-btn" onClick={onOpenSettings} title={`Connected: ${driveUser.email}`}>
             <Cloud size={14} style={{ color: 'var(--accent)' }} />

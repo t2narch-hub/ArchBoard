@@ -7,26 +7,31 @@ import {
   ArrowDownToLine,
   ArrowUpRight,
   ArrowUpToLine,
+  Check,
   ChevronDown,
   ChevronUp,
   Circle,
   Cloud,
+  CloudUpload,
   Copy,
+  Download,
   Eraser,
   ExternalLink,
   Frame,
   GitBranch,
   Hand,
+  HardDrive,
   Highlighter,
   ImagePlus,
   Lock,
-  Maximize2,
   MessageSquare,
   Minus,
   MousePointer2,
   PenTool,
   Plus,
   Redo2,
+  RefreshCw,
+  Save,
   Search,
   Shrink,
   Square,
@@ -37,7 +42,15 @@ import {
   Unlock,
   X,
 } from 'lucide-react';
-import { BoardItem, INK_PALETTE, STICKY_NOTE_COLORS, TextAlignMode, ToolId } from '../types/board';
+import {
+  BoardItem,
+  CANVAS_BACKGROUNDS,
+  INK_PALETTE,
+  STICKY_NOTE_COLORS,
+  SyncStatus,
+  TextAlignMode,
+  ToolId,
+} from '../types/board';
 import { extractUrls, normalizeUrl, resolveTextAlign } from '../core/geometry';
 
 // ------------------------------------------------------------------
@@ -591,54 +604,243 @@ export const FindBar: React.FC<FindBarProps> = ({
 };
 
 // ------------------------------------------------------------------
-// Bottom-Right Zoom & Undo/Redo Controls
+// Top-Left Floating Material 3 Action Pill (matches Desktop board_tab.py)
+// Undo / Redo | Save / Upload to Drive / Export | Canvas Background Dropdown
 // ------------------------------------------------------------------
 
-interface ZoomBarProps {
-  zoom: number;
+interface BoardTopLeftPillProps {
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
-  onZoomIn: () => void;
-  onZoomOut: () => void;
-  onResetZoom: () => void;
-  onFitToContent: () => void;
+  onSaveNow: () => void;
+  showUploadToDrive: boolean;
+  onUploadToDrive: () => void;
+  onExportPng: () => void;
+  background: string;
+  onChangeBackground: (bgKey: string) => void;
 }
 
-export const ZoomBar: React.FC<ZoomBarProps> = ({
-  zoom,
+const BG_ORDER = ['plain', 'dot_grid', 'square_grid', 'warm_paper', 'dark_blueprint'] as const;
+
+export const BoardTopLeftPill: React.FC<BoardTopLeftPillProps> = ({
   canUndo,
   canRedo,
   onUndo,
   onRedo,
-  onZoomIn,
+  onSaveNow,
+  showUploadToDrive,
+  onUploadToDrive,
+  onExportPng,
+  background,
+  onChangeBackground,
+}) => {
+  const [bgMenuOpen, setBgMenuOpen] = useState(false);
+  const dropdownRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!bgMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setBgMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [bgMenuOpen]);
+
+  const activePreset = CANVAS_BACKGROUNDS[background] ?? CANVAS_BACKGROUNDS.dot_grid;
+
+  return (
+    <div className="top-left-pill-wrap">
+      <div className="floating-pill top-action-pill">
+        <button
+          className="tool-btn top-pill-icon-btn"
+          style={{ opacity: canUndo ? 1 : 0.36 }}
+          title="Undo (Ctrl+Z)"
+          disabled={!canUndo}
+          onClick={onUndo}
+        >
+          <Undo2 size={18} />
+        </button>
+        <button
+          className="tool-btn top-pill-icon-btn"
+          style={{ opacity: canRedo ? 1 : 0.36 }}
+          title="Redo (Ctrl+Y)"
+          disabled={!canRedo}
+          onClick={onRedo}
+        >
+          <Redo2 size={18} />
+        </button>
+
+        <div className="pill-divider" />
+
+        <button
+          id="btn-save-board"
+          className="tool-btn top-pill-icon-btn"
+          title="Save & Sync Now"
+          onClick={onSaveNow}
+        >
+          <Save size={18} />
+        </button>
+
+        {showUploadToDrive && (
+          <button
+            className="tool-btn top-pill-icon-btn"
+            title="Save Board to Google Drive"
+            onClick={onUploadToDrive}
+          >
+            <CloudUpload size={18} />
+          </button>
+        )}
+
+        <button
+          id="btn-export-png"
+          className="tonal-action-pill"
+          title="Export High-Res PNG"
+          onClick={onExportPng}
+        >
+          <Download size={16} />
+          <span>Export</span>
+        </button>
+
+        <div className="pill-divider" />
+
+        <div className="dropdown-anchor" ref={dropdownRef}>
+          <button
+            id="btn-canvas-bg"
+            className={`bg-dropdown-pill ${bgMenuOpen ? 'open' : ''}`}
+            title="Canvas Background"
+            onClick={() => setBgMenuOpen((o) => !o)}
+          >
+            <span
+              className="bg-swatch-sq"
+              style={{ backgroundColor: activePreset.bgHex }}
+            />
+            <span className="bg-dropdown-label">{activePreset.label}</span>
+            <ChevronDown size={15} className="bg-dropdown-chevron" />
+          </button>
+
+          {bgMenuOpen && (
+            <div className="popover-menu bg-dropdown-menu">
+              {BG_ORDER.map((key) => {
+                const preset = CANVAS_BACKGROUNDS[key];
+                if (!preset) return null;
+                const isActive = preset.key === activePreset.key;
+                return (
+                  <button
+                    key={preset.key}
+                    className={`popover-item bg-menu-item ${isActive ? 'active' : ''}`}
+                    onClick={() => {
+                      onChangeBackground(preset.key);
+                      setBgMenuOpen(false);
+                    }}
+                  >
+                    <span className="bg-swatch-sq" style={{ backgroundColor: preset.bgHex }} />
+                    <span style={{ flex: 1 }}>{preset.label}</span>
+                    {isActive && <Check size={14} style={{ color: 'var(--accent)' }} />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ------------------------------------------------------------------
+// Top-Right Floating Material 3 Status & Zoom Pill (matches Desktop board_tab.py)
+// Sync Status | - 100% + Fit | Find (Ctrl+F)
+// ------------------------------------------------------------------
+
+interface BoardTopRightPillProps {
+  source: 'local' | 'drive';
+  syncStatus: SyncStatus;
+  onSyncNow: () => void;
+  zoom: number;
+  onZoomOut: () => void;
+  onResetZoom: () => void;
+  onZoomIn: () => void;
+  onFitToContent: () => void;
+  onOpenFind: () => void;
+}
+
+export const BoardTopRightPill: React.FC<BoardTopRightPillProps> = ({
+  source,
+  syncStatus,
+  onSyncNow,
+  zoom,
   onZoomOut,
   onResetZoom,
+  onZoomIn,
   onFitToContent,
+  onOpenFind,
 }) => (
-  <div className="zoom-bar-wrap">
-    <div className="floating-pill" style={{ padding: '4px 6px' }}>
-      <button className="tool-btn" style={{ width: 32, height: 32, opacity: canUndo ? 1 : 0.38 }} title="Undo (Ctrl+Z)" disabled={!canUndo} onClick={onUndo}>
-        <Undo2 size={16} />
-      </button>
-      <button className="tool-btn" style={{ width: 32, height: 32, opacity: canRedo ? 1 : 0.38 }} title="Redo (Ctrl+Y)" disabled={!canRedo} onClick={onRedo}>
-        <Redo2 size={16} />
-      </button>
-    </div>
+  <div className="top-right-pill-wrap">
+    <div className="floating-pill top-action-pill">
+      {source === 'drive' ? (
+        <button
+          id="btn-sync-now"
+          className={`sync-status-pill ${syncStatus}`}
+          onClick={onSyncNow}
+          title="Click to pull & sync with Google Drive now"
+        >
+          {syncStatus === 'syncing' ? (
+            <RefreshCw size={14} className="spin" />
+          ) : (
+            <Cloud size={14} />
+          )}
+          <span className="hide-sm">
+            {syncStatus === 'syncing'
+              ? 'Syncing...'
+              : syncStatus === 'synced'
+                ? 'Synced'
+                : syncStatus === 'dirty'
+                  ? 'Save Changes'
+                  : syncStatus === 'error'
+                    ? 'Retry Sync'
+                    : 'Drive Sync'}
+          </span>
+        </button>
+      ) : (
+        <span className="sync-status-pill local" title="Saved locally in browser">
+          <HardDrive size={14} />
+          <span className="hide-sm">Local</span>
+        </span>
+      )}
 
-    <div className="floating-pill" style={{ padding: '4px 6px' }}>
-      <button className="tool-btn" style={{ width: 30, height: 30 }} title="Zoom Out" onClick={onZoomOut}>
-        <Minus size={15} />
+      <div className="pill-divider" />
+
+      <button className="tool-btn top-pill-sm-btn" title="Zoom Out" onClick={onZoomOut}>
+        <Minus size={16} />
       </button>
       <button className="zoom-label" title="Reset Zoom to 100%" onClick={onResetZoom}>
         {Math.round(zoom * 100)}%
       </button>
-      <button className="tool-btn" style={{ width: 30, height: 30 }} title="Zoom In" onClick={onZoomIn}>
-        <Plus size={15} />
+      <button className="tool-btn top-pill-sm-btn" title="Zoom In" onClick={onZoomIn}>
+        <Plus size={16} />
       </button>
-      <button className="tool-btn" style={{ width: 30, height: 30 }} title="Fit to Content" onClick={onFitToContent}>
-        <Maximize2 size={14} />
+
+      <button
+        id="btn-fit-canvas"
+        className="tonal-action-pill fit-pill-btn"
+        title="Fit to Content"
+        onClick={onFitToContent}
+      >
+        <span>Fit</span>
+      </button>
+
+      <div className="pill-divider" />
+
+      <button
+        id="btn-open-find"
+        className="tool-btn top-pill-icon-btn"
+        title="Find Text (Ctrl+F)"
+        onClick={onOpenFind}
+      >
+        <Search size={17} />
       </button>
     </div>
   </div>
