@@ -8,10 +8,12 @@ with automatic rollback on Windows.
 
 from __future__ import annotations
 
+import encodings.idna  # noqa: F401 - avoid PySide6 shiboken off-main-thread lazy import race
 import hashlib
 import json
 import os
 import re
+import ssl  # noqa: F401
 import subprocess
 import sys
 import tempfile
