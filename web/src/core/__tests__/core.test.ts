@@ -13,13 +13,16 @@ import {
   computeTextboxWrappedSize,
   extractUrls,
   findMatchesInDocument,
+  findNearestConnectPort,
   hitTestHyperlink,
+  resolveConnectorEndpoints,
   resolveShapeFontSize,
   simplifyPoints,
   splitLineIntoLinkSegments,
   splitStrokeByEraser,
   wrapTextLines,
 } from '../geometry';
+import { updateAttachedConnectors } from '../../canvas/renderer';
 
 function makeItem(overrides: Partial<BoardItem> & { id: string }): BoardItem {
   return {
@@ -253,5 +256,50 @@ describe('ArchBoard Web geometry, TextBox wrap & search', () => {
     // Clicking over "https://example.com" -> returns normalized URL
     const hit = hitTestHyperlink(tb, { x: 220, y: 116 });
     expect(hit?.url).toBe('https://example.com');
+  });
+
+  it('magnetically snaps connectors to box cardinal ports and keeps arrows pinned when boxes move', () => {
+    const boxA = makeItem({ id: 'a', x: 100, y: 100, width: 200, height: 80 }); // right port = (300, 140)
+    const boxB = makeItem({ id: 'b', x: 450, y: 100, width: 200, height: 80 }); // left port = (450, 140)
+    const frameBg = makeItem({ id: 'f', kind: 'frame', x: 0, y: 0, width: 900, height: 500, z_index: -10 });
+    const conn = makeItem({
+      id: 'c1',
+      kind: 'connector',
+      x: 300,
+      y: 140,
+      width: 10,
+      height: 10,
+      data: {
+        start_item_id: 'a',
+        start_port: 'right',
+        end_item_id: 'b',
+        end_port: 'left',
+        start_pt: [300, 140],
+        end_pt: [450, 140],
+        curved: true,
+      },
+    });
+    const doc = normalizeDocument({ name: 'Mindmap', items: [frameBg, boxA, boxB, conn] });
+
+    // 20px outside boxB's left port snaps magnetically to boxB:left (ignoring background frame)
+    const snap = findNearestConnectPort(doc, { x: 430, y: 145 }, 1.0, new Set(['a']));
+    expect(snap?.item.id).toBe('b');
+    expect(snap?.port).toBe('left');
+    expect(snap?.pt).toEqual({ x: 450, y: 140 });
+
+    // Move boxB by (+80, +60) -> connector end_pt follows strictly to (530, 200)
+    const movedItems = doc.items.map((it) => (it.id === 'b' ? { ...it, x: it.x + 80, y: it.y + 60 } : it));
+    const synced = updateAttachedConnectors(movedItems, new Set(['b']));
+    const syncedConn = synced.find((i) => i.id === 'c1')!;
+    expect(syncedConn.data.start_pt).toEqual([300, 140]);
+    expect(syncedConn.data.end_pt).toEqual([530, 200]);
+
+    // Live endpoint resolution stays glued even if stale start_pt/end_pt exist
+    const staleConn = { ...syncedConn, data: { ...syncedConn.data, start_pt: [0, 0], end_pt: [0, 0] } };
+    const resolved = resolveConnectorEndpoints(staleConn, new Map(synced.map((i) => [i.id, i])));
+    expect(resolved.startAnchored).toBe(true);
+    expect(resolved.endAnchored).toBe(true);
+    expect(resolved.p1).toEqual({ x: 300, y: 140 });
+    expect(resolved.p2).toEqual({ x: 530, y: 200 });
   });
 });

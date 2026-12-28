@@ -32,11 +32,12 @@ import {
   computeShapeFitToTextAtWidth,
   computeTextboxAutofitSize,
   computeTextboxWrappedSize,
+  connectorZIndex,
   extractUrls,
+  findNearestConnectPort,
   hitTestHyperlink,
   hitTestItem,
   itemBoundingRect,
-  nearestCardinalPort,
   normalizeUrl,
   rectsIntersect,
   resolveShapeFontSize,
@@ -52,7 +53,6 @@ import {
   renderBoardCanvas,
   renderBoardThumbnail,
   screenToWorld,
-  supportsResize,
   updateAttachedConnectors,
   worldToScreen,
 } from './renderer';
@@ -164,6 +164,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     end: Point;
     startPort?: CardinalPort;
     endPort?: CardinalPort;
+    snappedTarget?: Point;
   } | null>(null);
   const [eraserCursor, setEraserCursor] = useState<{ worldPt: Point; radius: number } | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -757,8 +758,12 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     const active = docRef.current.items
       .filter((i) => !i.deleted && i.id !== excludeId)
       .sort((a, b) => b.z_index - a.z_index);
+    // Prioritize non-connectors over connectors so boxes/nodes are always cleanly selectable on top of arrows
     for (const it of active) {
-      if (hitTestItem(it, worldPt, tol)) return it;
+      if (it.kind !== 'connector' && hitTestItem(it, worldPt, tol)) return it;
+    }
+    for (const it of active) {
+      if (it.kind === 'connector' && hitTestItem(it, worldPt, tol)) return it;
     }
     return null;
   };
@@ -1005,10 +1010,10 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     // 6. DRAG-CREATED ITEMS (Shapes, Connector, Callout, RevCloud, Frame)
     const now = utcNowIso();
     let newItem: BoardItem;
-    if (tool === 'connector') {
-      const hitStart = findTopItemAt(worldPt);
-      const startSnap = hitStart ? nearestCardinalPort(hitStart, worldPt) : null;
+    if (tool === 'connector' || tool === 'arrow') {
+      const startSnap = findNearestConnectPort(curDoc, worldPt, curVp.zoom);
       const sp = startSnap ? startSnap.pt : worldPt;
+      const isMindmap = tool === 'connector';
       newItem = {
         id: newId(),
         kind: 'connector',
@@ -1017,20 +1022,20 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         width: 10,
         height: 10,
         rotation: 0,
-        z_index: nextZIndex(curDoc),
+        z_index: connectorZIndex(curDoc),
         opacity: 1,
         locked: false,
         data: {
-          start_item_id: hitStart?.id ?? '',
+          start_item_id: startSnap?.item.id ?? '',
           start_port: startSnap?.port ?? '',
           end_item_id: '',
           end_port: '',
           start_pt: [sp.x, sp.y],
           end_pt: [sp.x + 2, sp.y + 2],
-          stroke_color: '#2563EB',
-          stroke_width: 2.5,
+          stroke_color: isMindmap ? '#2563EB' : (preset.isDark && strokeColor === '#1E293B' ? '#E2E8F0' : strokeColor),
+          stroke_width: isMindmap ? 2.5 : Math.max(2, strokeWidth),
           arrow_end: true,
-          curved: Boolean(hitStart),
+          curved: isMindmap,
         },
         created_at: now,
         updated_at: now,
@@ -1250,30 +1255,63 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       let dx = worldPt.x - mode.startWorld.x;
       let dy = worldPt.y - mode.startWorld.y;
       if (!mode.moved && Math.hypot(dx, dy) < 2 / curVp.zoom) return;
-      mode.moved = true;
 
       let curDoc = docRef.current;
+      const activeById = new Map(curDoc.items.filter((i) => !i.deleted).map((i) => [i.id, i]));
 
-      // Ctrl+Drag Duplicate on first move!
+      // Check if selection has any movable non-connector or unattached connector endpoint
+      // (Fully anchored Mindmap connectors stay pinned to their boxes and cannot be dragged loose!)
+      const hasMovableTarget = Array.from(mode.originItems.values()).some((orig) => {
+        if (orig.kind !== 'connector') return true;
+        const sid = String(orig.data.start_item_id ?? '');
+        const eid = String(orig.data.end_item_id ?? '');
+        const startPinned = Boolean(sid && activeById.has(sid));
+        const endPinned = Boolean(eid && activeById.has(eid));
+        return !startPinned || !endPinned;
+      });
+      if (!hasMovableTarget && !(e.ctrlKey || e.metaKey)) {
+        return;
+      }
+
+      mode.moved = true;
+
+      // Ctrl+Drag Duplicate on first move (with Mindmap connector endpoint ID remapping matching Desktop!)
       if ((e.ctrlKey || e.metaKey) && !mode.ctrlDuplicated) {
         mode.ctrlDuplicated = true;
+        const idMap = new Map<string, string>();
         const clones: BoardItem[] = [];
         const newOriginMap = new Map<string, BoardItem>();
-        for (const orig of mode.originItems.values()) {
+        const origList = Array.from(mode.originItems.values());
+        for (const orig of origList) {
           const dup = cloneItem(orig, { newUuid: true });
-          dup.z_index = nextZIndex(curDoc) + clones.length;
+          idMap.set(orig.id, dup.id);
+          dup.z_index = orig.kind === 'connector' ? connectorZIndex(curDoc) : nextZIndex(curDoc) + clones.length;
           clones.push(dup);
+        }
+        for (const dup of clones) {
+          if (dup.kind === 'connector') {
+            const origS = String(dup.data.start_item_id ?? '');
+            const origE = String(dup.data.end_item_id ?? '');
+            dup.data = {
+              ...dup.data,
+              start_item_id: idMap.get(origS) ?? '',
+              end_item_id: idMap.get(origE) ?? '',
+            };
+          }
           newOriginMap.set(dup.id, structuredClone(dup));
         }
         mode.originItems = newOriginMap;
         curDoc = { ...curDoc, items: [...curDoc.items, ...clones] };
+        docRef.current = curDoc;
         onSelectionChange(new Set(clones.map((c) => c.id)));
       }
 
-      // Compute group bounding box for Smart Alignment Snapping (hold Alt to disable)
+      // Compute group bounding box using non-connector items (matches Desktop items.py:886)
       const movingIds = new Set(mode.originItems.keys());
+      const nonConnOrigins = Array.from(mode.originItems.values()).filter((o) => o.kind !== 'connector');
+      const snapOrigins = nonConnOrigins.length > 0 ? nonConnOrigins : Array.from(mode.originItems.values());
       let gMinX = Infinity, gMinY = Infinity, gMaxX = -Infinity, gMaxY = -Infinity;
-      for (const orig of mode.originItems.values()) {
+      for (const orig of snapOrigins) {
         const r = itemBoundingRect(orig);
         gMinX = Math.min(gMinX, r.x + dx);
         gMinY = Math.min(gMinY, r.y + dy);
@@ -1281,7 +1319,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         gMaxY = Math.max(gMaxY, r.y + r.h + dy);
       }
 
-      if (!e.altKey) {
+      if (!e.altKey && nonConnOrigins.length > 0) {
         const snap = computeMoveSnap(
           curDoc,
           movingIds,
@@ -1295,9 +1333,28 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         setAlignGuides([]);
       }
 
+      // Pass 1: move non-connectors & free (unattached) connector endpoints only
+      const latestById = new Map(curDoc.items.filter((i) => !i.deleted).map((i) => [i.id, i]));
       const nextItems = curDoc.items.map((it) => {
         const orig = mode.originItems.get(it.id);
         if (!orig) return it;
+        if (orig.kind === 'connector') {
+          const sid = String(orig.data.start_item_id ?? '');
+          const eid = String(orig.data.end_item_id ?? '');
+          const startAnchored = Boolean(sid && latestById.has(sid));
+          const endAnchored = Boolean(eid && latestById.has(eid));
+          const nextData = { ...orig.data };
+          const sp = orig.data.start_pt as [number, number] | undefined;
+          const ep = orig.data.end_pt as [number, number] | undefined;
+          // Only translate FREE (unattached) endpoints; anchored endpoints stay pinned in Pass 2!
+          if (!startAnchored && sp) nextData.start_pt = [sp[0] + dx, sp[1] + dy];
+          if (!endAnchored && ep) nextData.end_pt = [ep[0] + dx, ep[1] + dy];
+          return {
+            ...orig,
+            updated_at: utcNowIso(),
+            data: nextData,
+          };
+        }
         const moved: BoardItem = {
           ...orig,
           x: orig.x + dx,
@@ -1310,15 +1367,15 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
           const bp = orig.data.box_pt as [number, number] | undefined;
           if (tp) moved.data.target_pt = [tp[0] + dx, tp[1] + dy];
           if (bp) moved.data.box_pt = [bp[0] + dx, bp[1] + dy];
-        } else if (orig.kind === 'connector') {
-          const sp = orig.data.start_pt as [number, number] | undefined;
-          const ep = orig.data.end_pt as [number, number] | undefined;
-          if (sp) moved.data.start_pt = [sp[0] + dx, sp[1] + dy];
-          if (ep) moved.data.end_pt = [ep[0] + dx, ep[1] + dy];
         }
         return moved;
       });
-      onLiveDocChange({ ...curDoc, items: updateAttachedConnectors(nextItems, movingIds) });
+
+      // Pass 2: strictly pin all attached connectors to their anchored boxes' ports
+      const syncedItems = updateAttachedConnectors(nextItems, movingIds);
+      const nextDoc: BoardDocument = { ...curDoc, items: syncedItems };
+      docRef.current = nextDoc;
+      onLiveDocChange(nextDoc);
       return;
     }
 
@@ -1541,17 +1598,37 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
 
     if (mode.type === 'create') {
       const curDoc = docRef.current;
+      let snapOverlay: {
+        start: Point;
+        end: Point;
+        startPort?: CardinalPort;
+        endPort?: CardinalPort;
+        snappedTarget?: Point;
+      } | null = null;
+
       const nextItems = curDoc.items.map((it) => {
         if (it.id !== mode.itemId) return it;
         if (it.kind === 'connector') {
-          const hitEnd = findTopItemAt(worldPt, it.id);
-          const snapEnd = hitEnd && hitEnd.id !== it.data.start_item_id ? nearestCardinalPort(hitEnd, worldPt) : null;
+          const exclude = new Set<string>([it.id]);
+          const sid = String(it.data.start_item_id ?? '');
+          if (sid) exclude.add(sid);
+          const snapEnd = findNearestConnectPort(curDoc, worldPt, curVp.zoom, exclude);
           const ep = snapEnd ? snapEnd.pt : worldPt;
+          const sp = (it.data.start_pt as [number, number] | undefined) ?? [it.x, it.y];
+          if (snapEnd) {
+            snapOverlay = {
+              start: { x: sp[0], y: sp[1] },
+              end: ep,
+              startPort: (it.data.start_port as CardinalPort) || undefined,
+              endPort: snapEnd.port,
+              snappedTarget: snapEnd.pt,
+            };
+          }
           return {
             ...it,
             data: {
               ...it.data,
-              end_item_id: snapEnd ? hitEnd!.id : '',
+              end_item_id: snapEnd ? snapEnd.item.id : '',
               end_port: snapEnd ? snapEnd.port : '',
               end_pt: [ep.x, ep.y],
             },
@@ -1577,22 +1654,25 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         const h = Math.max(12, Math.abs(worldPt.y - mode.startWorld.y));
         return { ...it, x, y, width: w, height: h };
       });
-      onLiveDocChange({ ...curDoc, items: nextItems });
+      setDraftConnector(snapOverlay);
+      const nextDoc: BoardDocument = { ...curDoc, items: nextItems };
+      docRef.current = nextDoc;
+      onLiveDocChange(nextDoc);
       return;
     }
 
     if (mode.type === 'quick_connect') {
       mode.curWorld = worldPt;
-      const hitTarget = findTopItemAt(worldPt, mode.sourceItemId);
-      if (hitTarget && supportsResize(hitTarget)) {
-        const snap = nearestCardinalPort(hitTarget, worldPt);
-        mode.targetItemId = hitTarget.id;
+      const snap = findNearestConnectPort(docRef.current, worldPt, curVp.zoom, new Set([mode.sourceItemId]));
+      if (snap) {
+        mode.targetItemId = snap.item.id;
         mode.targetPort = snap.port;
         setDraftConnector({
           start: mode.startWorld,
           end: snap.pt,
           startPort: mode.startPort,
           endPort: snap.port,
+          snappedTarget: snap.pt,
         });
       } else {
         mode.targetItemId = undefined;
@@ -1796,7 +1876,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
           width: 10,
           height: 10,
           rotation: 0,
-          z_index: nextZIndex(curDoc),
+          z_index: connectorZIndex(curDoc),
           opacity: 1,
           locked: false,
           data: {
@@ -1815,7 +1895,9 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
           updated_at: now,
           deleted: false,
         };
-        onCommitDoc({ ...curDoc, updated_at: now, items: [...curDoc.items, conn] }, 'Mindmap Connect');
+        const nextDoc: BoardDocument = { ...curDoc, updated_at: now, items: [...curDoc.items, conn] };
+        docRef.current = nextDoc;
+        onCommitDoc(nextDoc, 'Mindmap Connect');
         onSelectionChange(new Set([conn.id]));
       } else {
         // Dropped on empty canvas -> auto-spawn a connected sibling Mindmap node + start inline editing!
@@ -1864,7 +1946,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
           width: 10,
           height: 10,
           rotation: 0,
-          z_index: childNode.z_index - 0.1,
+          z_index: connectorZIndex(curDoc),
           opacity: 1,
           locked: false,
           data: {

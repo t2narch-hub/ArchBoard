@@ -10,12 +10,13 @@ import {
   Point,
   Rect,
   StrokePoint,
+  anchorPointForItem,
   buildCssFont,
   buildMindmapBezier,
-  cardinalPortPoint,
   extractUrls,
   itemBoundingRect,
   layoutLineLinkSpans,
+  resolveConnectorEndpoints,
   resolveShapeFontSize,
   resolveTextAlign,
   shapeTextInnerRect,
@@ -48,7 +49,13 @@ export interface RenderOverlayState {
   findMatches: FindMatch[];
   activeFindIndex: number;
   hoverConnectDot?: { itemId: string; port: CardinalPort } | null;
-  draftConnector?: { start: Point; end: Point; startPort?: CardinalPort; endPort?: CardinalPort } | null;
+  draftConnector?: {
+    start: Point;
+    end: Point;
+    startPort?: CardinalPort;
+    endPort?: CardinalPort;
+    snappedTarget?: Point;
+  } | null;
   eraserCursor?: { worldPt: Point; radius: number } | null;
 }
 
@@ -295,6 +302,7 @@ function drawItem(
   ctx: CanvasRenderingContext2D,
   item: BoardItem,
   doc: BoardDocument,
+  byId: Map<string, BoardItem>,
   imageCache: Map<string, HTMLImageElement>,
   inlineEditItemId: string | null,
 ): void {
@@ -332,10 +340,7 @@ function drawItem(
   }
 
   if (item.kind === 'connector') {
-    const sp = (item.data.start_pt as [number, number] | undefined) ?? [item.x, item.y];
-    const ep = (item.data.end_pt as [number, number] | undefined) ?? [item.x + 120, item.y];
-    const p1 = { x: sp[0], y: sp[1] };
-    const p2 = { x: ep[0], y: ep[1] };
+    const { p1, p2 } = resolveConnectorEndpoints(item, byId);
     const col = String(item.data.stroke_color ?? '#2563EB');
     const sw = Math.max(1.2, Number(item.data.stroke_width ?? 2.5));
     const isCurved = Boolean(item.data.curved || item.data.start_port || item.data.end_port);
@@ -359,8 +364,14 @@ function drawItem(
       ctx.lineTo(p2.x, p2.y);
     }
     ctx.stroke();
+
+    // Start anchor dot & directional arrowhead (matches Desktop items.py:1864-1870)
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(p1.x, p1.y, 4, 0, Math.PI * 2);
+    ctx.fill();
     if (item.data.arrow_end !== false) {
-      drawArrowhead(ctx, tailRef, p2, col, Math.max(10, sw * 4.2));
+      drawArrowhead(ctx, tailRef, p2, col, Math.max(11, sw * 4.4));
     }
     ctx.restore();
     return;
@@ -672,9 +683,10 @@ export function renderBoardCanvas(
   const activeItems = doc.items
     .filter((it) => !it.deleted)
     .sort((a, b) => a.z_index - b.z_index);
+  const byId = new Map<string, BoardItem>(doc.items.map((it) => [it.id, it]));
 
   for (const it of activeItems) {
-    drawItem(ctx, it, doc, imageCache, overlay.inlineEditItemId);
+    drawItem(ctx, it, doc, byId, imageCache, overlay.inlineEditItemId);
   }
 
   // Search Highlights (Ctrl+F)
@@ -715,20 +727,34 @@ export function renderBoardCanvas(
     ctx.restore();
   }
 
-  // Draft Mindmap Connector preview
+  // Draft Mindmap Connector preview + magnetic snap-port highlight ring
   if (overlay.draftConnector) {
-    const { start, end, startPort, endPort } = overlay.draftConnector;
+    const { start, end, startPort, endPort, snappedTarget } = overlay.draftConnector;
     const { c1, c2 } = buildMindmapBezier(start, end, startPort, endPort);
+    const invZ = 1 / Math.max(0.5, vp.zoom);
     ctx.save();
     ctx.strokeStyle = '#1A73E8';
-    ctx.lineWidth = 2.5 / Math.max(0.5, vp.zoom);
-    ctx.setLineDash([6 / vp.zoom, 4 / vp.zoom]);
+    ctx.lineWidth = 2.5 * invZ;
+    ctx.setLineDash([6 * invZ, 4 * invZ]);
     ctx.beginPath();
     ctx.moveTo(start.x, start.y);
     ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, end.x, end.y);
     ctx.stroke();
     ctx.setLineDash([]);
-    drawArrowhead(ctx, c2, end, '#1A73E8', 11 / Math.max(0.5, vp.zoom));
+    drawArrowhead(ctx, c2, end, '#1A73E8', 11 * invZ);
+    if (snappedTarget) {
+      ctx.beginPath();
+      ctx.arc(snappedTarget.x, snappedTarget.y, 10 * invZ, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(26, 115, 232, 0.22)';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(snappedTarget.x, snappedTarget.y, 5.5 * invZ, 0, Math.PI * 2);
+      ctx.fillStyle = '#1A73E8';
+      ctx.fill();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2 * invZ;
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -898,31 +924,35 @@ export function renderBoardThumbnail(
   return canvas.toDataURL('image/png');
 }
 
-export function updateAttachedConnectors(items: BoardItem[], movedIds: Set<string>): BoardItem[] {
+export function updateAttachedConnectors(items: BoardItem[], movedIds?: Set<string>): BoardItem[] {
   const byId = new Map(items.map((it) => [it.id, it]));
   return items.map((it) => {
     if (it.deleted || it.kind !== 'connector') return it;
     const sid = String(it.data.start_item_id ?? '');
     const eid = String(it.data.end_item_id ?? '');
-    if (!movedIds.has(sid) && !movedIds.has(eid)) return it;
+    if (movedIds && !movedIds.has(it.id) && !movedIds.has(sid) && !movedIds.has(eid)) {
+      return it;
+    }
 
-    const updated = { ...it, data: { ...it.data } };
-    if (sid && movedIds.has(sid)) {
+    let changed = false;
+    const nextData = { ...it.data };
+    if (sid) {
       const src = byId.get(sid);
       if (src && !src.deleted) {
-        const port = (it.data.start_port as CardinalPort) || 'right';
-        const pt = cardinalPortPoint(src, port);
-        updated.data.start_pt = [pt.x, pt.y];
+        const pt = anchorPointForItem(src, String(it.data.start_port ?? ''));
+        nextData.start_pt = [Math.round(pt.x * 10) / 10, Math.round(pt.y * 10) / 10];
+        changed = true;
       }
     }
-    if (eid && movedIds.has(eid)) {
+    if (eid) {
       const dst = byId.get(eid);
       if (dst && !dst.deleted) {
-        const port = (it.data.end_port as CardinalPort) || 'left';
-        const pt = cardinalPortPoint(dst, port);
-        updated.data.end_pt = [pt.x, pt.y];
+        const pt = anchorPointForItem(dst, String(it.data.end_port ?? ''));
+        nextData.end_pt = [Math.round(pt.x * 10) / 10, Math.round(pt.y * 10) / 10];
+        changed = true;
       }
     }
-    return updated;
+    if (!changed) return it;
+    return { ...it, data: nextData };
   });
 }

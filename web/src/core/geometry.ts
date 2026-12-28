@@ -273,6 +273,16 @@ export function itemLocalToWorld(item: BoardItem, local: Point): Point {
   };
 }
 
+export function supportsConnect(item: BoardItem): boolean {
+  return (
+    !item.deleted &&
+    item.kind !== 'connector' &&
+    item.kind !== 'stroke' &&
+    item.kind !== 'frame' &&
+    item.kind !== 'callout'
+  );
+}
+
 export function cardinalPortPoint(item: BoardItem, port: CardinalPort): Point {
   const w = item.width;
   const h = item.height;
@@ -283,6 +293,13 @@ export function cardinalPortPoint(item: BoardItem, port: CardinalPort): Point {
     left: { x: 0, y: h * 0.5 },
   };
   return itemLocalToWorld(item, localMap[port]);
+}
+
+export function anchorPointForItem(item: BoardItem, port?: string): Point {
+  if (port === 'top' || port === 'right' || port === 'bottom' || port === 'left') {
+    return cardinalPortPoint(item, port);
+  }
+  return itemLocalToWorld(item, { x: item.width * 0.5, y: item.height * 0.5 });
 }
 
 export function nearestCardinalPort(item: BoardItem, targetWorld: Point): { port: CardinalPort; pt: Point } {
@@ -300,6 +317,106 @@ export function nearestCardinalPort(item: BoardItem, targetWorld: Point): { port
     }
   }
   return { port: bestPort, pt: bestPt };
+}
+
+/**
+ * Find the nearest connectable item's cardinal port within magnetic snap radius (or directly inside bounds).
+ * Mirrors Desktop `view.py:_find_nearest_connect_port` so connectors snap effortlessly to boxes.
+ */
+export function findNearestConnectPort(
+  doc: BoardDocument,
+  worldPt: Point,
+  zoom = 1.0,
+  excludeIds?: Set<string>,
+): { item: BoardItem; port: CardinalPort; pt: Point } | null {
+  const snapR = Math.max(32, 28 / Math.max(0.25, zoom));
+  const edgePad = Math.max(16, 14 / Math.max(0.25, zoom));
+  const ports: CardinalPort[] = ['top', 'right', 'bottom', 'left'];
+  let bestItem: BoardItem | null = null;
+  let bestPort: CardinalPort = 'left';
+  let bestPt: Point | null = null;
+  let bestDist = snapR + 1;
+
+  // Iterate highest z_index first so top-most overlapping box wins
+  const candidates = doc.items
+    .filter((it) => supportsConnect(it) && (!excludeIds || !excludeIds.has(it.id)))
+    .sort((a, b) => b.z_index - a.z_index);
+
+  for (const it of candidates) {
+    const b = itemBoundingRect(it);
+    if (
+      worldPt.x < b.x - snapR - 24 ||
+      worldPt.x > b.x + b.w + snapR + 24 ||
+      worldPt.y < b.y - snapR - 24 ||
+      worldPt.y > b.y + b.h + snapR + 24
+    ) {
+      continue;
+    }
+    const nearBox =
+      worldPt.x >= b.x - edgePad &&
+      worldPt.x <= b.x + b.w + edgePad &&
+      worldPt.y >= b.y - edgePad &&
+      worldPt.y <= b.y + b.h + edgePad;
+
+    for (const port of ports) {
+      const pt = cardinalPortPoint(it, port);
+      const d = Math.hypot(worldPt.x - pt.x, worldPt.y - pt.y);
+      if (d <= snapR && d < bestDist) {
+        bestDist = d;
+        bestItem = it;
+        bestPort = port;
+        bestPt = pt;
+      }
+    }
+
+    if (nearBox && bestItem === null) {
+      const nearest = nearestCardinalPort(it, worldPt);
+      bestItem = it;
+      bestPort = nearest.port;
+      bestPt = nearest.pt;
+      bestDist = 0;
+    }
+  }
+
+  return bestItem && bestPt ? { item: bestItem, port: bestPort, pt: bestPt } : null;
+}
+
+export function connectorZIndex(doc: BoardDocument): number {
+  const nonFrameZs = doc.items
+    .filter((i) => !i.deleted && i.kind !== 'frame' && i.kind !== 'connector')
+    .map((i) => i.z_index);
+  if (!nonFrameZs.length) return 0;
+  return Math.min(...nonFrameZs) - 0.05;
+}
+
+export function resolveConnectorEndpoints(
+  conn: BoardItem,
+  byId: Map<string, BoardItem>,
+): { p1: Point; p2: Point; startAnchored: boolean; endAnchored: boolean } {
+  const sp = (conn.data.start_pt as [number, number] | undefined) ?? [conn.x, conn.y];
+  const ep = (conn.data.end_pt as [number, number] | undefined) ?? [conn.x + 120, conn.y];
+  let p1: Point = { x: sp[0], y: sp[1] };
+  let p2: Point = { x: ep[0], y: ep[1] };
+  let startAnchored = false;
+  let endAnchored = false;
+
+  const sid = String(conn.data.start_item_id ?? '');
+  if (sid) {
+    const src = byId.get(sid);
+    if (src && !src.deleted) {
+      p1 = anchorPointForItem(src, String(conn.data.start_port ?? ''));
+      startAnchored = true;
+    }
+  }
+  const eid = String(conn.data.end_item_id ?? '');
+  if (eid) {
+    const dst = byId.get(eid);
+    if (dst && !dst.deleted) {
+      p2 = anchorPointForItem(dst, String(conn.data.end_port ?? ''));
+      endAnchored = true;
+    }
+  }
+  return { p1, p2, startAnchored, endAnchored };
 }
 
 export function buildMindmapBezier(

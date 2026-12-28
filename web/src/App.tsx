@@ -22,6 +22,7 @@ import {
   computeShapeFitToTextAtWidth,
   computeTextboxAutofitSize,
   computeTextboxWrappedSize,
+  connectorZIndex,
   findMatchesInDocument,
   itemBoundingRect,
   resolveShapeFontSize,
@@ -901,17 +902,33 @@ export function App() {
     const toDup = activeBoard.doc.items.filter((i) => !i.deleted && selectedIds.has(i.id));
     if (!toDup.length) return;
     const baseZ = nextZIndex(activeBoard.doc);
+    const connZ = connectorZIndex(activeBoard.doc);
+    const idMap = new Map<string, string>();
     const clones = toDup.map((it, idx) => {
       const c = cloneItem(it, { newUuid: true, dx: 28, dy: 28 });
-      c.z_index = baseZ + idx;
+      idMap.set(it.id, c.id);
+      c.z_index = it.kind === 'connector' ? connZ : baseZ + idx;
       return c;
     });
+    for (const c of clones) {
+      if (c.kind === 'connector') {
+        const origS = String(c.data.start_item_id ?? '');
+        const origE = String(c.data.end_item_id ?? '');
+        c.data = {
+          ...c.data,
+          start_item_id: idMap.get(origS) ?? '',
+          end_item_id: idMap.get(origE) ?? '',
+        };
+      }
+    }
+    const cloneIds = new Set(clones.map((c) => c.id));
+    const mergedItems = updateAttachedConnectors([...activeBoard.doc.items, ...clones], cloneIds);
     handleCommitDoc({
       ...activeBoard.doc,
       updated_at: utcNowIso(),
-      items: [...activeBoard.doc.items, ...clones],
+      items: mergedItems,
     });
-    setSelectedIds(new Set(clones.map((c) => c.id)));
+    setSelectedIds(cloneIds);
   }, [activeBoard, selectedIds, handleCommitDoc]);
 
   const handleQuickAlign = useCallback(
