@@ -171,7 +171,12 @@ class BoardTab(QWidget):
         tr_lay.setContentsMargins(12, 6, 10, 6)
         tr_lay.setSpacing(5)
 
-        self.sync_badge = QLabel()
+        self.sync_badge = QToolButton()
+        self.sync_badge.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.sync_badge.setIconSize(QSize(15, 15))
+        self.sync_badge.setFixedHeight(32)
+        self.sync_badge.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sync_badge.clicked.connect(self.save_and_sync_now)
         tr_lay.addWidget(self.sync_badge)
 
         tr_lay.addWidget(self._divider())
@@ -242,7 +247,7 @@ class BoardTab(QWidget):
 
         self.sync.status_changed.connect(self._update_sync_badge)
         self.sync.conflict_detected.connect(self._on_conflict_detected)
-        self.sync.document_replaced.connect(self.scene.replace_document)
+        self.sync.document_replaced.connect(self._on_remote_document_replaced)
         self.sync.lock_warning.connect(self._on_lock_warning)
 
         self._update_sync_badge("synced" if self.sync.is_drive_backed else "local_only", "")
@@ -384,8 +389,19 @@ class BoardTab(QWidget):
     def set_drive_client(self, client: DriveClient | None) -> None:
         self.drive_client = client
         if client and self.sync.drive_folder_id:
-            self.sync.drive_client = client
+            self.sync.bind_drive(
+                client,
+                self.sync.drive_folder_id,
+                self.sync.remote_file_id,
+                self.sync.last_modified_time,
+            )
             self._update_sync_badge("synced", "")
+            self.sync.poll_remote_async()
+
+    def _on_remote_document_replaced(self, doc: BoardDocument) -> None:
+        self.scene.replace_document(doc, emit_changed=False)
+        if self.drawer.isVisible():
+            self.drawer.refresh()
 
     def rename_board(self, new_name: str) -> None:
         cleaned = new_name.strip()
@@ -533,11 +549,12 @@ class BoardTab(QWidget):
     # ------------------------------------------------------------------
 
     def save_and_sync_now(self) -> None:
-        try:
-            self.scene.render_thumbnail(self.board_dir / THUMBNAIL_NAME)
-        except Exception:
-            pass
-        self.sync.sync_now()
+        if self.sync._local_dirty or self.sync._dirty_pending or not self.sync.is_drive_backed:
+            try:
+                self.scene.render_thumbnail(self.board_dir / THUMBNAIL_NAME)
+            except Exception:
+                pass
+        self.sync.pull_and_sync_now()
 
     def save_to_google_drive(self) -> None:
         if not self.drive_client:
@@ -591,12 +608,20 @@ class BoardTab(QWidget):
                 "error": ("#FADBD8", "#B91C1C"),
             }
         bg, fg = colors.get(code, ("#E8EDF5", "#444D5C"))
+        self.sync_badge.setIcon(make_tool_icon("sync", dark_mode=self._dark_mode, size=15, color_override=fg))
         self.sync_badge.setText(tr(f"sync.{code}"))
-        self.sync_badge.setToolTip(detail or tr(f"sync.{code}"))
-        self.sync_badge.setStyleSheet(
-            f"background-color: {bg}; color: {fg}; font-size: 12px; font-weight: 600; "
-            f"padding: 5px 12px; border-radius: 13px;"
+        tip = detail or (
+            "Click to sync & pull latest changes from Google Drive (Ctrl+S)"
+            if self.sync.is_drive_backed
+            else "Click to save local board (Ctrl+S)"
         )
+        self.sync_badge.setToolTip(tip)
+        self.sync_badge.setStyleSheet(
+            f"QToolButton {{ background-color: {bg}; color: {fg}; font-size: 12px; font-weight: 600; "
+            f"padding: 4px 12px 4px 10px; border-radius: 16px; border: 1px solid transparent; }}"
+            f"QToolButton:hover {{ border: 1px solid {fg}; }}"
+        )
+        self.sync_badge.adjustSize()
         self._reposition_overlays()
 
     def _on_lock_warning(self, lock_info: dict) -> None:

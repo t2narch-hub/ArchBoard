@@ -53,6 +53,11 @@ def make_tool_icon(name: str, dark_mode: bool = False, size: int = 24, color_ove
         p.drawArc(QRectF(4, 10.5, 7, 7), 85 * 16, 145 * 16)
         p.drawArc(QRectF(7, 4.5, 10, 10), 15 * 16, 165 * 16)
         p.drawArc(QRectF(13, 10.5, 7, 7), -50 * 16, 145 * 16)
+    elif name == "sync":
+        p.drawArc(QRectF(4.5, 4.5, 15, 15), 35 * 16, 145 * 16)
+        p.drawPolyline(QPolygonF([QPointF(16.2, 5.2), QPointF(19.0, 7.6), QPointF(15.5, 8.8)]))
+        p.drawArc(QRectF(4.5, 4.5, 15, 15), 215 * 16, 145 * 16)
+        p.drawPolyline(QPolygonF([QPointF(7.8, 18.8), QPointF(5.0, 16.4), QPointF(8.5, 15.2)]))
     elif name == "save":
         p.drawRoundedRect(QRectF(4, 3.5, 16, 17), 2.5, 2.5)
         p.drawRect(QRectF(7.5, 3.5, 8, 5))

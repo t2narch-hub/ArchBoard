@@ -145,6 +145,7 @@ class _RemotePollTask(QRunnable):
         board_dir: Path,
         last_known_mod_time: str,
         signals: _SyncWorkerSignals,
+        manual: bool = False,
     ) -> None:
         super().__init__()
         self.client = client
@@ -152,14 +153,34 @@ class _RemotePollTask(QRunnable):
         self.board_dir = board_dir
         self.last_known_mod_time = last_known_mod_time
         self.signals = signals
+        self.manual = manual
 
     def run(self) -> None:
+        pulled = False
         try:
             cur_fid, cur_mod = self.client.get_remote_board_modified_time(self.board_folder_id)
-            if not cur_fid or not cur_mod or cur_mod == self.last_known_mod_time:
+            if not cur_fid or not cur_mod:
+                if self.manual:
+                    try:
+                        self.signals.synced.emit("", self.last_known_mod_time)
+                    except RuntimeError:
+                        pass
+                return
+            if not self.manual and cur_mod == self.last_known_mod_time:
+                return
+            if self.manual and cur_mod == self.last_known_mod_time:
+                try:
+                    self.signals.synced.emit(cur_fid, cur_mod)
+                except RuntimeError:
+                    pass
                 return
             remote_doc, r_fid, r_mod = self.client.get_remote_board_json(self.board_folder_id)
             if remote_doc is None:
+                if self.manual:
+                    try:
+                        self.signals.synced.emit(cur_fid, cur_mod)
+                    except RuntimeError:
+                        pass
                 return
             store = AssetStore(self.board_dir)
             try:
@@ -170,17 +191,23 @@ class _RemotePollTask(QRunnable):
                 )
             except Exception:
                 pass
+            pulled = True
             try:
                 self.signals.remote_pulled.emit(remote_doc, r_fid or cur_fid, r_mod or cur_mod)
             except RuntimeError:
                 pass
-        except Exception:
-            pass
+        except Exception as exc:
+            if self.manual:
+                try:
+                    self.signals.error.emit(str(exc))
+                except RuntimeError:
+                    pass
         finally:
             try:
                 self.signals.poll_done.emit()
             except RuntimeError:
                 pass
+            _ = pulled
 
 
 class BoardSyncController(QObject):
@@ -278,11 +305,10 @@ class BoardSyncController(QObject):
         self.document_replaced.emit(doc)
         self.status_changed.emit("synced", "")
 
-    def poll_remote_async(self) -> None:
+    def poll_remote_async(self, manual: bool = False) -> None:
         if (
             self._closed
             or not self.is_drive_backed
-            or not self.auto_sync
             or self.drive_client is None
             or self._is_syncing
             or self._is_polling
@@ -290,15 +316,32 @@ class BoardSyncController(QObject):
             or self._dirty_pending
         ):
             return
+        if not manual and not self.auto_sync:
+            return
         self._is_polling = True
+        if manual:
+            self.status_changed.emit("syncing", "")
         task = _RemotePollTask(
             client=self.drive_client,
             board_folder_id=self.drive_folder_id,
             board_dir=self.board_dir,
             last_known_mod_time=self.last_modified_time,
             signals=self._signals,
+            manual=manual,
         )
         self._pool.start(task)
+
+    def pull_and_sync_now(self) -> None:
+        """1-click immediate sync: pulls latest Web/remote changes right away if clean, or merges & pushes if dirty."""
+        if self._closed:
+            return
+        if not self.is_drive_backed or self.drive_client is None:
+            self.flush_local_save(force=True)
+            return
+        if self._local_dirty or self._dirty_pending:
+            self.sync_now()
+        else:
+            self.poll_remote_async(manual=True)
 
     @property
     def is_drive_backed(self) -> bool:

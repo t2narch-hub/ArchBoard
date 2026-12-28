@@ -456,12 +456,13 @@ class BoardScene(QGraphicsScene):
 
         self.frames_changed.emit()
 
-    def replace_document(self, new_doc: BoardDocument) -> None:
+    def replace_document(self, new_doc: BoardDocument, *, emit_changed: bool = True) -> None:
         """Replace current document (e.g. after remote sync or conflict merge)."""
         self.document = new_doc
         self.undo_stack.clear()
         self.rebuild_from_document()
-        self.document_changed.emit()
+        if emit_changed:
+            self.document_changed.emit()
 
     def apply_item_upsert(self, item: BoardItem) -> BaseBoardGraphicsItem:
         """Low-level mutation called by QUndoCommand.redo/undo."""

@@ -531,6 +531,7 @@ class MainWindow(QMainWindow):
             w = self.tabs.widget(i)
             if isinstance(w, BoardTab) and w.sync.drive_folder_id == drive_folder_id:
                 self.tabs.setCurrentIndex(i)
+                w.sync.poll_remote_async()
                 return
 
         if not self.drive_client:

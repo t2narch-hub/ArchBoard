@@ -205,5 +205,30 @@ def test_soft_lock_ignores_same_user_devices_and_auto_pull_updates_idle_desktop(
         time.sleep(0.01)
     assert len(pulled_docs) == 1
     assert pulled_docs[0].get_item("from_web_1") is not None
+
+    # 4. 1-click manual pull_and_sync_now() pulls fresh Web edit immediately with syncing -> synced status
+    statuses: list[str] = []
+    sync.status_changed.connect(lambda code, _d: statuses.append(code))
+    fake.remote_doc.upsert_item(BoardItem(id="from_web_2", kind="text", data={"text": "Manual Pull Web Edit"}))
+    fake.remote_mod_time = "2026-12-18T14:00:00Z"
+    sync.pull_and_sync_now()
+    for _ in range(100):
+        QCoreApplication.processEvents()
+        if len(pulled_docs) >= 2 and not sync._is_polling:
+            break
+        time.sleep(0.01)
+    assert len(pulled_docs) == 2
+    assert pulled_docs[1].get_item("from_web_2") is not None
+    assert "syncing" in statuses and statuses[-1] == "synced"
+
+    # 5. Clicking pull_and_sync_now() when already up to date still cycles syncing -> synced cleanly
+    statuses.clear()
+    sync.pull_and_sync_now()
+    for _ in range(100):
+        QCoreApplication.processEvents()
+        if not sync._is_polling and "synced" in statuses:
+            break
+        time.sleep(0.01)
+    assert statuses[0] == "syncing" and statuses[-1] == "synced"
     sync.shutdown()
 
