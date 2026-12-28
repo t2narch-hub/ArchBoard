@@ -1,0 +1,530 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlignCenter,
+  AlignHorizontalJustifyCenter,
+  AlignLeft,
+  AlignRight,
+  ArrowDownToLine,
+  ArrowUpRight,
+  ArrowUpToLine,
+  ChevronDown,
+  ChevronUp,
+  Circle,
+  Cloud,
+  Copy,
+  Eraser,
+  Frame,
+  GitBranch,
+  Hand,
+  Highlighter,
+  ImagePlus,
+  Lock,
+  Maximize2,
+  MessageSquare,
+  Minus,
+  MousePointer2,
+  PenTool,
+  Plus,
+  Redo2,
+  Search,
+  Square,
+  StickyNote,
+  Trash2,
+  Type,
+  Undo2,
+  Unlock,
+  X,
+} from 'lucide-react';
+import { BoardItem, INK_PALETTE, STICKY_NOTE_COLORS, TextAlignMode, ToolId } from '../types/board';
+import { resolveTextAlign } from '../core/geometry';
+
+// ------------------------------------------------------------------
+// Bottom Floating Material 3 Toolbar
+// ------------------------------------------------------------------
+
+interface BottomToolbarProps {
+  tool: ToolId;
+  onToolChange: (t: ToolId) => void;
+  strokeColor: string;
+  onStrokeColorChange: (hex: string) => void;
+  strokeWidth: number;
+  onStrokeWidthChange: (w: number) => void;
+  onInsertImages: (files: FileList) => void;
+}
+
+export const BottomToolbar: React.FC<BottomToolbarProps> = ({
+  tool,
+  onToolChange,
+  strokeColor,
+  onStrokeColorChange,
+  strokeWidth,
+  onStrokeWidthChange,
+  onInsertImages,
+}) => {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const showInkPopover =
+    tool === 'pen' ||
+    tool === 'highlighter' ||
+    tool === 'rect' ||
+    tool === 'ellipse' ||
+    tool === 'line' ||
+    tool === 'arrow';
+
+  const tools: Array<{ id: ToolId; label: string; icon: React.ReactNode; dividerBefore?: boolean }> = [
+    { id: 'select', label: 'Select (V)', icon: <MousePointer2 size={18} /> },
+    { id: 'pan', label: 'Pan / Hand (H or Space)', icon: <Hand size={18} /> },
+    { id: 'pen', label: 'Pen (P)', icon: <PenTool size={18} />, dividerBefore: true },
+    { id: 'highlighter', label: 'Highlighter (M)', icon: <Highlighter size={18} /> },
+    { id: 'eraser', label: 'Stroke Eraser (E)', icon: <Eraser size={18} /> },
+    { id: 'sticky', label: 'Sticky Note (S)', icon: <StickyNote size={18} />, dividerBefore: true },
+    { id: 'text', label: 'Text Box (T)', icon: <Type size={18} /> },
+    { id: 'rect', label: 'Rectangle (R)', icon: <Square size={18} /> },
+    { id: 'ellipse', label: 'Ellipse (O)', icon: <Circle size={18} /> },
+    { id: 'arrow', label: 'Arrow (A)', icon: <ArrowUpRight size={18} /> },
+    { id: 'connector', label: 'Mindmap Connector (C)', icon: <GitBranch size={18} /> },
+    { id: 'callout', label: 'Callout Comment (K)', icon: <MessageSquare size={18} />, dividerBefore: true },
+    { id: 'revcloud', label: 'Revision Cloud (U)', icon: <Cloud size={18} /> },
+    { id: 'frame', label: 'Frame (F)', icon: <Frame size={18} /> },
+  ];
+
+  return (
+    <div className="bottom-toolbar-wrap">
+      {showInkPopover && (
+        <div className="floating-pill ink-popover">
+          {INK_PALETTE.map((hex) => (
+            <button
+              key={hex}
+              className={`swatch-dot ${strokeColor === hex ? 'active' : ''}`}
+              style={{ backgroundColor: hex }}
+              title={hex}
+              onClick={() => onStrokeColorChange(hex)}
+            />
+          ))}
+          <div className="pill-divider" />
+          {[2, 4, 7].map((w) => (
+            <button
+              key={w}
+              className={`tool-btn ${strokeWidth === w ? 'active' : ''}`}
+              style={{ width: 30, height: 30 }}
+              title={`Stroke width ${w}px`}
+              onClick={() => onStrokeWidthChange(w)}
+            >
+              <span
+                style={{
+                  width: w + 4,
+                  height: w + 4,
+                  borderRadius: '50%',
+                  background: 'currentColor',
+                  display: 'block',
+                }}
+              />
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="floating-pill bottom-toolbar" role="toolbar" aria-label="Drawing Tools">
+        {tools.map((t) => (
+          <React.Fragment key={t.id}>
+            {t.dividerBefore && <div className="pill-divider" />}
+            <button
+              id={`tool-${t.id}`}
+              className={`tool-btn ${tool === t.id ? 'active' : ''}`}
+              title={t.label}
+              onClick={() => onToolChange(t.id)}
+            >
+              {t.icon}
+            </button>
+          </React.Fragment>
+        ))}
+
+        <div className="pill-divider" />
+        <button
+          id="tool-insert-image"
+          className="tool-btn"
+          title="Insert Image (or Ctrl+V to paste screenshot)"
+          onClick={() => fileInputRef.current?.click()}
+        >
+          <ImagePlus size={18} />
+        </button>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            if (e.target.files?.length) onInsertImages(e.target.files);
+            e.target.value = '';
+          }}
+        />
+      </div>
+    </div>
+  );
+};
+
+// ------------------------------------------------------------------
+// Top Floating Context Selection Bar
+// ------------------------------------------------------------------
+
+interface ContextBarProps {
+  selectedItems: BoardItem[];
+  onChangeColor: (hex: string) => void;
+  onChangeFill: (hex: string) => void;
+  onChangeFontSize: (size: number) => void;
+  onChangeTextAlign: (align: TextAlignMode) => void;
+  onChangeOpacity: (op: number) => void;
+  onToggleLock: () => void;
+  onDuplicate: () => void;
+  onBringToFront: () => void;
+  onSendToBack: () => void;
+  onDelete: () => void;
+  onQuickAlign: (mode: 'left' | 'center_x' | 'right' | 'top' | 'center_y' | 'bottom' | 'match_width') => void;
+}
+
+export const ContextBar: React.FC<ContextBarProps> = ({
+  selectedItems,
+  onChangeColor,
+  onChangeFill,
+  onChangeFontSize,
+  onChangeTextAlign,
+  onChangeOpacity,
+  onToggleLock,
+  onDuplicate,
+  onBringToFront,
+  onSendToBack,
+  onDelete,
+  onQuickAlign,
+}) => {
+  const [openMenu, setOpenMenu] = useState<'color' | 'fill' | 'align' | null>(null);
+
+  useEffect(() => {
+    setOpenMenu(null);
+  }, [selectedItems.length]);
+
+  if (!selectedItems.length) return null;
+
+  const first = selectedItems[0];
+  const kinds = new Set(selectedItems.map((i) => i.kind));
+  const hasColor = ['stroke', 'shape', 'connector', 'revcloud', 'callout', 'text', 'sticky', 'frame'].some((k) =>
+    kinds.has(k as BoardItem['kind']),
+  );
+  const hasFill = ['shape', 'revcloud', 'callout', 'sticky', 'frame'].some((k) => kinds.has(k as BoardItem['kind']));
+  const textItems = selectedItems.filter(
+    (i) =>
+      i.kind === 'text' ||
+      i.kind === 'sticky' ||
+      i.kind === 'callout' ||
+      (i.kind === 'shape' && ['rect', 'ellipse'].includes(String(i.data.shape_type ?? 'rect'))),
+  );
+  const hasText = textItems.length > 0;
+  const curFontSize = hasText
+    ? Number(textItems[0].data.font_size ?? (textItems[0].kind === 'text' ? 18 : 14))
+    : 16;
+  const curAlign = hasText ? resolveTextAlign(textItems[0]) : 'left';
+  const allLocked = selectedItems.every((i) => i.locked);
+  const curColor = String(
+    first.data.color ?? first.data.stroke_color ?? first.data.border_color ?? '#1E293B',
+  );
+  const curFill = String(first.data.bg_color ?? first.data.fill_color ?? 'transparent');
+  const fillSwatches = ['transparent', '#FFFFFF', ...STICKY_NOTE_COLORS.map(([bg]) => bg), '#1E293B'];
+
+  return (
+    <div className="context-bar-wrap">
+      <div className="floating-pill" onClick={(e) => e.stopPropagation()}>
+        {hasColor && (
+          <div className="dropdown-anchor">
+            <button
+              className="color-pill-btn"
+              onClick={() => setOpenMenu(openMenu === 'color' ? null : 'color')}
+              title="Stroke / Text Color"
+            >
+              <span className="swatch-mini" style={{ backgroundColor: curColor }} />
+              <span>Color</span>
+            </button>
+            {openMenu === 'color' && (
+              <div className="popover-menu">
+                <div className="popover-swatches">
+                  {INK_PALETTE.map((hex) => (
+                    <button
+                      key={hex}
+                      className={`swatch-dot ${curColor === hex ? 'active' : ''}`}
+                      style={{ backgroundColor: hex }}
+                      onClick={() => {
+                        onChangeColor(hex);
+                        setOpenMenu(null);
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {hasFill && (
+          <div className="dropdown-anchor">
+            <button
+              className="color-pill-btn"
+              onClick={() => setOpenMenu(openMenu === 'fill' ? null : 'fill')}
+              title="Fill Color"
+            >
+              <span
+                className="swatch-mini"
+                style={{
+                  background:
+                    curFill === 'transparent'
+                      ? 'linear-gradient(135deg, #fff 45%, #dc2626 50%, #fff 55%)'
+                      : curFill,
+                }}
+              />
+              <span>Fill</span>
+            </button>
+            {openMenu === 'fill' && (
+              <div className="popover-menu">
+                <div className="popover-swatches">
+                  {fillSwatches.map((hex) => (
+                    <button
+                      key={hex}
+                      className={`swatch-dot ${curFill === hex ? 'active' : ''}`}
+                      style={{
+                        background:
+                          hex === 'transparent'
+                            ? 'linear-gradient(135deg, #fff 45%, #dc2626 50%, #fff 55%)'
+                            : hex,
+                      }}
+                      title={hex}
+                      onClick={() => {
+                        onChangeFill(hex);
+                        setOpenMenu(null);
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {hasText && (
+          <>
+            <div className="stepper-pill" title="Font Size">
+              <button onClick={() => onChangeFontSize(Math.max(8, curFontSize - 2))}>
+                <Minus size={13} />
+              </button>
+              <span>{curFontSize}</span>
+              <button onClick={() => onChangeFontSize(Math.min(96, curFontSize + 2))}>
+                <Plus size={13} />
+              </button>
+            </div>
+            <button
+              className={`tool-btn ${curAlign === 'left' ? 'active' : ''}`}
+              style={{ width: 32, height: 32 }}
+              title="Align Left"
+              onClick={() => onChangeTextAlign('left')}
+            >
+              <AlignLeft size={16} />
+            </button>
+            <button
+              className={`tool-btn ${curAlign === 'center' ? 'active' : ''}`}
+              style={{ width: 32, height: 32 }}
+              title="Align Center"
+              onClick={() => onChangeTextAlign('center')}
+            >
+              <AlignCenter size={16} />
+            </button>
+            <button
+              className={`tool-btn ${curAlign === 'right' ? 'active' : ''}`}
+              style={{ width: 32, height: 32 }}
+              title="Align Right"
+              onClick={() => onChangeTextAlign('right')}
+            >
+              <AlignRight size={16} />
+            </button>
+          </>
+        )}
+
+        {selectedItems.length >= 2 && (
+          <div className="dropdown-anchor">
+            <button
+              className="color-pill-btn"
+              onClick={() => setOpenMenu(openMenu === 'align' ? null : 'align')}
+              title="Quick Align & Match Width"
+            >
+              <AlignHorizontalJustifyCenter size={15} />
+              <span>Align</span>
+            </button>
+            {openMenu === 'align' && (
+              <div className="popover-menu">
+                <button className="popover-item" onClick={() => { onQuickAlign('left'); setOpenMenu(null); }}>Align Left + Stack</button>
+                <button className="popover-item" onClick={() => { onQuickAlign('center_x'); setOpenMenu(null); }}>Align Center X</button>
+                <button className="popover-item" onClick={() => { onQuickAlign('right'); setOpenMenu(null); }}>Align Right</button>
+                <button className="popover-item" onClick={() => { onQuickAlign('top'); setOpenMenu(null); }}>Align Top + Row</button>
+                <button className="popover-item" onClick={() => { onQuickAlign('center_y'); setOpenMenu(null); }}>Align Center Y</button>
+                <button className="popover-item" onClick={() => { onQuickAlign('bottom'); setOpenMenu(null); }}>Align Bottom</button>
+                <div style={{ height: 1, background: 'var(--border-subtle)', margin: '4px 0' }} />
+                <button className="popover-item" onClick={() => { onQuickAlign('match_width'); setOpenMenu(null); }}>Match Width</button>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="pill-divider" />
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-secondary)', padding: '0 4px' }}>
+          <span>Opacity</span>
+          <input
+            type="range"
+            min={10}
+            max={100}
+            value={Math.round((first.opacity ?? 1) * 100)}
+            onChange={(e) => onChangeOpacity(Number(e.target.value) / 100)}
+            style={{ width: 68, accentColor: 'var(--accent)' }}
+          />
+        </label>
+
+        <div className="pill-divider" />
+        <button className="tool-btn" style={{ width: 32, height: 32 }} title={allLocked ? 'Unlock' : 'Lock'} onClick={onToggleLock}>
+          {allLocked ? <Lock size={15} /> : <Unlock size={15} />}
+        </button>
+        <button className="tool-btn" style={{ width: 32, height: 32 }} title="Duplicate (Ctrl+D)" onClick={onDuplicate}>
+          <Copy size={15} />
+        </button>
+        <button className="tool-btn" style={{ width: 32, height: 32 }} title="Bring to Front" onClick={onBringToFront}>
+          <ArrowUpToLine size={15} />
+        </button>
+        <button className="tool-btn" style={{ width: 32, height: 32 }} title="Send to Back" onClick={onSendToBack}>
+          <ArrowDownToLine size={15} />
+        </button>
+        <button className="tool-btn danger" style={{ width: 32, height: 32 }} title="Delete (Del)" onClick={onDelete}>
+          <Trash2 size={15} />
+        </button>
+      </div>
+    </div>
+  );
+};
+
+// ------------------------------------------------------------------
+// Floating Ctrl+F Find Bar
+// ------------------------------------------------------------------
+
+interface FindBarProps {
+  visible: boolean;
+  query: string;
+  onQueryChange: (q: string) => void;
+  total: number;
+  activeIdx: number;
+  onNext: () => void;
+  onPrev: () => void;
+  onClose: () => void;
+}
+
+export const FindBar: React.FC<FindBarProps> = ({
+  visible,
+  query,
+  onQueryChange,
+  total,
+  activeIdx,
+  onNext,
+  onPrev,
+  onClose,
+}) => {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (visible) {
+      setTimeout(() => {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      }, 10);
+    }
+  }, [visible]);
+
+  if (!visible) return null;
+
+  return (
+    <div className="find-bar-wrap">
+      <div className="floating-pill find-bar">
+        <Search size={15} style={{ color: 'var(--text-secondary)' }} />
+        <input
+          ref={inputRef}
+          type="text"
+          placeholder="Find text in board..."
+          value={query}
+          onChange={(e) => onQueryChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              if (e.shiftKey) onPrev();
+              else onNext();
+            } else if (e.key === 'Escape') {
+              onClose();
+            }
+          }}
+        />
+        <span className="find-count">{total > 0 ? `${activeIdx + 1} / ${total}` : query ? '0 / 0' : ''}</span>
+        <button className="tool-btn" style={{ width: 28, height: 28 }} title="Previous (Shift+Enter)" onClick={onPrev}>
+          <ChevronUp size={15} />
+        </button>
+        <button className="tool-btn" style={{ width: 28, height: 28 }} title="Next (Enter)" onClick={onNext}>
+          <ChevronDown size={15} />
+        </button>
+        <button className="tool-btn" style={{ width: 28, height: 28 }} title="Close (Esc)" onClick={onClose}>
+          <X size={15} />
+        </button>
+      </div>
+    </div>
+  );
+};
+
+// ------------------------------------------------------------------
+// Bottom-Right Zoom & Undo/Redo Controls
+// ------------------------------------------------------------------
+
+interface ZoomBarProps {
+  zoom: number;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onResetZoom: () => void;
+  onFitToContent: () => void;
+}
+
+export const ZoomBar: React.FC<ZoomBarProps> = ({
+  zoom,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+  onZoomIn,
+  onZoomOut,
+  onResetZoom,
+  onFitToContent,
+}) => (
+  <div className="zoom-bar-wrap">
+    <div className="floating-pill" style={{ padding: '4px 6px' }}>
+      <button className="tool-btn" style={{ width: 32, height: 32, opacity: canUndo ? 1 : 0.38 }} title="Undo (Ctrl+Z)" disabled={!canUndo} onClick={onUndo}>
+        <Undo2 size={16} />
+      </button>
+      <button className="tool-btn" style={{ width: 32, height: 32, opacity: canRedo ? 1 : 0.38 }} title="Redo (Ctrl+Y)" disabled={!canRedo} onClick={onRedo}>
+        <Redo2 size={16} />
+      </button>
+    </div>
+
+    <div className="floating-pill" style={{ padding: '4px 6px' }}>
+      <button className="tool-btn" style={{ width: 30, height: 30 }} title="Zoom Out" onClick={onZoomOut}>
+        <Minus size={15} />
+      </button>
+      <button className="zoom-label" title="Reset Zoom to 100%" onClick={onResetZoom}>
+        {Math.round(zoom * 100)}%
+      </button>
+      <button className="tool-btn" style={{ width: 30, height: 30 }} title="Zoom In" onClick={onZoomIn}>
+        <Plus size={15} />
+      </button>
+      <button className="tool-btn" style={{ width: 30, height: 30 }} title="Fit to Content" onClick={onFitToContent}>
+        <Maximize2 size={14} />
+      </button>
+    </div>
+  </div>
+);
