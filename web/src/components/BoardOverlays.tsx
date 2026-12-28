@@ -13,6 +13,7 @@ import {
   Cloud,
   Copy,
   Eraser,
+  ExternalLink,
   Frame,
   GitBranch,
   Hand,
@@ -27,6 +28,7 @@ import {
   Plus,
   Redo2,
   Search,
+  Shrink,
   Square,
   StickyNote,
   Trash2,
@@ -36,7 +38,7 @@ import {
   X,
 } from 'lucide-react';
 import { BoardItem, INK_PALETTE, STICKY_NOTE_COLORS, TextAlignMode, ToolId } from '../types/board';
-import { resolveTextAlign } from '../core/geometry';
+import { extractUrls, normalizeUrl, resolveTextAlign } from '../core/geometry';
 
 // ------------------------------------------------------------------
 // Bottom Floating Material 3 Toolbar
@@ -196,6 +198,7 @@ interface ContextBarProps {
   onChangeTextColor: (hex: string) => void;
   onChangeFontSize: (size: number) => void;
   onChangeTextAlign: (align: TextAlignMode) => void;
+  onFitFrameToText: () => void;
   onChangeOpacity: (op: number) => void;
   onToggleLock: () => void;
   onDuplicate: () => void;
@@ -212,6 +215,7 @@ export const ContextBar: React.FC<ContextBarProps> = ({
   onChangeTextColor,
   onChangeFontSize,
   onChangeTextAlign,
+  onFitFrameToText,
   onChangeOpacity,
   onToggleLock,
   onDuplicate,
@@ -242,6 +246,10 @@ export const ContextBar: React.FC<ContextBarProps> = ({
       (i.kind === 'shape' && ['rect', 'ellipse'].includes(String(i.data.shape_type ?? 'rect'))),
   );
   const hasText = textItems.length > 0;
+  const canFitToText = textItems.some(
+    (i) => (i.kind === 'text' || i.kind === 'shape') && String(i.data.text ?? '').trim().length > 0,
+  );
+  const firstUrls = selectedItems.length === 1 ? extractUrls(String(first.data.text ?? '')) : [];
   const curFontSize = hasText
     ? Number(textItems[0].data.font_size ?? (textItems[0].kind === 'text' ? 18 : 14))
     : 16;
@@ -428,6 +436,26 @@ export const ContextBar: React.FC<ContextBarProps> = ({
             >
               <AlignRight size={16} />
             </button>
+            {canFitToText && (
+              <button
+                className="tool-btn"
+                style={{ width: 32, height: 32 }}
+                title="Fit Frame to Text (hold Shift while scaling for custom frame)"
+                onClick={onFitFrameToText}
+              >
+                <Shrink size={16} />
+              </button>
+            )}
+            {firstUrls.length > 0 && (
+              <button
+                className="color-pill-btn"
+                title={`Open ${firstUrls[0]}`}
+                onClick={() => window.open(normalizeUrl(firstUrls[0]), '_blank', 'noopener,noreferrer')}
+              >
+                <ExternalLink size={14} />
+                <span>Open Link</span>
+              </button>
+            )}
           </>
         )}
 

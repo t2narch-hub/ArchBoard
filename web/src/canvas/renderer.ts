@@ -15,7 +15,10 @@ import {
   cardinalPortPoint,
   extractUrls,
   itemBoundingRect,
+  layoutLineLinkSpans,
+  resolveShapeFontSize,
   resolveTextAlign,
+  shapeTextInnerRect,
   wrapTextLines,
 } from '../core/geometry';
 
@@ -199,26 +202,36 @@ function drawWrappedText(
 
   ctx.font = fontCss;
   ctx.textBaseline = 'top';
-  ctx.textAlign = opts.align;
+  ctx.textAlign = 'left';
 
   const totalH = lines.length * lh;
   const startY = opts.valignCenter ? rect.y + Math.max(0, (rect.h - totalH) * 0.5) : rect.y;
-  const drawX =
-    opts.align === 'center' ? rect.x + rect.w * 0.5 : opts.align === 'right' ? rect.x + rect.w : rect.x;
-  const hasUrl = opts.highlightLinks && extractUrls(text).length > 0;
+  const hasUrl = Boolean(opts.highlightLinks && extractUrls(text).length > 0);
+  const linkHex = opts.linkColor || '#1A73E8';
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const y = startY + i * lh;
-    if (hasUrl && extractUrls(line).length > 0) {
-      ctx.fillStyle = opts.linkColor || '#1A73E8';
-      ctx.fillText(line, drawX, y);
-      const w = ctx.measureText(line).width;
-      const ulX = opts.align === 'center' ? drawX - w * 0.5 : opts.align === 'right' ? drawX - w : drawX;
-      ctx.fillRect(ulX, y + px + 1, w, 1.2);
+    if (hasUrl) {
+      const spans = layoutLineLinkSpans(line, fontCss, px, rect.x, rect.w, opts.align);
+      for (const span of spans) {
+        if (!span.text) continue;
+        if (span.url) {
+          ctx.fillStyle = linkHex;
+          ctx.fillText(span.text, span.x, y);
+          ctx.fillRect(span.x, y + px + 1.2, span.w, 1.35);
+        } else {
+          ctx.fillStyle = color;
+          ctx.fillText(span.text, span.x, y);
+        }
+      }
     } else {
+      ctx.textAlign = opts.align;
+      const drawX =
+        opts.align === 'center' ? rect.x + rect.w * 0.5 : opts.align === 'right' ? rect.x + rect.w : rect.x;
       ctx.fillStyle = color;
       ctx.fillText(line, drawX, y);
+      ctx.textAlign = 'left';
     }
   }
   ctx.restore();
@@ -574,15 +587,14 @@ function drawItem(
     if ((stype === 'rect' || stype === 'ellipse') && !isEditing) {
       const txt = String(item.data.text ?? '');
       if (txt) {
-        const fs = Number(item.data.font_size ?? 14);
+        const fs = resolveShapeFontSize(item);
         const bgIsDark = fcol && fcol !== 'transparent' ? isDarkHex(fcol) : preset.isDark;
         const tcol = String(item.data.text_color ?? (bgIsDark ? '#F8FAFC' : '#0F172A'));
-        const padX = stype === 'ellipse' ? Math.max(16, w * 0.16) : 14;
-        const padY = stype === 'ellipse' ? Math.max(12, h * 0.16) : 10;
+        const inner = shapeTextInnerRect(w, h, stype);
         drawWrappedText(
           ctx,
           txt,
-          { x: padX, y: padY, w: Math.max(16, w - padX * 2), h: Math.max(16, h - padY * 2) },
+          inner,
           fs,
           tcol,
           {

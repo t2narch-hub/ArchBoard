@@ -28,14 +28,18 @@ import {
   cardinalPortPoint,
   computeMoveSnap,
   computeResizeSnap,
+  computeShapeAutofitSize,
+  computeShapeFitToTextAtWidth,
   computeTextboxAutofitSize,
   computeTextboxWrappedSize,
   extractUrls,
+  hitTestHyperlink,
   hitTestItem,
   itemBoundingRect,
   nearestCardinalPort,
   normalizeUrl,
   rectsIntersect,
+  resolveShapeFontSize,
   resolveTextAlign,
   simplifyPoints,
   splitStrokeByEraser,
@@ -90,6 +94,13 @@ type InteractionMode =
       originItems: Map<string, BoardItem>;
       ctrlDuplicated: boolean;
       moved: boolean;
+      pressedUrl?: string;
+      pressScreen?: Point;
+    }
+  | {
+      type: 'link_click';
+      url: string;
+      pressScreen: Point;
     }
   | {
       type: 'resize';
@@ -97,6 +108,8 @@ type InteractionMode =
       handle: 'tl' | 'tm' | 'tr' | 'mr' | 'br' | 'bm' | 'bl' | 'ml' | 'rot';
       startWorld: Point;
       originItem: BoardItem;
+      startEffFontSize?: number;
+      shiftGeometryOnly: boolean;
     }
   | { type: 'stroke'; itemId: string }
   | { type: 'erase'; changed: boolean }
@@ -145,6 +158,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
   const [marqueeRect, setMarqueeRect] = useState<Rect | null>(null);
   const [alignGuides, setAlignGuides] = useState<AlignGuide[]>([]);
   const [hoverConnectDot, setHoverConnectDot] = useState<{ itemId: string; port: CardinalPort } | null>(null);
+  const [hoverLink, setHoverLink] = useState<{ url: string; raw: string; screenX: number; screenY: number } | null>(null);
   const [draftConnector, setDraftConnector] = useState<{
     start: Point;
     end: Point;
@@ -520,6 +534,21 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
             : computeTextboxAutofitSize(finalText, fs, bold, italic);
           updated.width = dims.w;
           updated.height = dims.h;
+        } else if (
+          it.kind === 'shape' &&
+          ['rect', 'ellipse'].includes(String(it.data.shape_type ?? 'rect')) &&
+          finalText.trim()
+        ) {
+          const stype = String(it.data.shape_type ?? 'rect');
+          const fs = Number(it.data.font_size ?? 14);
+          const dims = computeShapeAutofitSize(finalText, fs, it.width, it.height, stype);
+          const cx = it.x + it.width * 0.5;
+          const cy = it.y + it.height * 0.5;
+          updated.width = dims.w;
+          updated.height = dims.h;
+          updated.x = Math.round((cx - dims.w * 0.5) * 10) / 10;
+          updated.y = Math.round((cy - dims.h * 0.5) * 10) / 10;
+          updated.data = { ...updated.data, text_ref_w: dims.w, text_ref_h: dims.h };
         }
         return updated;
       });
@@ -785,13 +814,24 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         for (const hh of handles) {
           const hs = worldToScreen(hh.worldPt, curVp);
           if (Math.hypot(hs.x - screenPt.x, hs.y - screenPt.y) <= 10) {
+            const originClone = structuredClone(single);
+            const isTextShape =
+              originClone.kind === 'shape' &&
+              ['rect', 'ellipse'].includes(String(originClone.data.shape_type ?? 'rect'));
+            if (isTextShape) {
+              if (!originClone.data.text_ref_w) originClone.data.text_ref_w = originClone.width;
+              if (!originClone.data.text_ref_h) originClone.data.text_ref_h = originClone.height;
+            }
             interactionRef.current = {
               type: 'resize',
               itemId: single.id,
               handle: hh.handle,
               startWorld: worldPt,
-              originItem: structuredClone(single),
+              originItem: originClone,
+              startEffFontSize: isTextShape ? resolveShapeFontSize(single) : undefined,
+              shiftGeometryOnly: e.shiftKey,
             };
+            setHoverLink(null);
             return;
           }
         }
@@ -800,11 +840,14 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       // Hit-test items
       const hit = findTopItemAt(worldPt);
       if (hit) {
-        // Ctrl+Click on an item with a URL opens the link directly
+        const linkHit = hitTestHyperlink(hit, worldPt);
+
+        // Ctrl/Cmd+Click anywhere on an item with a URL opens the link directly
         if ((e.ctrlKey || e.metaKey) && !e.shiftKey) {
-          const urls = extractUrls(String(hit.data.text ?? ''));
-          if (urls.length > 0 && !selectedIdsRef.current.has(hit.id)) {
-            window.open(normalizeUrl(urls[0]), '_blank', 'noopener,noreferrer');
+          const targetUrl = linkHit?.url ?? extractUrls(String(hit.data.text ?? ''))[0];
+          if (targetUrl) {
+            window.open(normalizeUrl(targetUrl), '_blank', 'noopener,noreferrer');
+            onStatusToast?.('Opened link in browser');
             return;
           }
         }
@@ -828,6 +871,14 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
             originItems: originMap,
             ctrlDuplicated: false,
             moved: false,
+            pressedUrl: !e.shiftKey ? linkHit?.url : undefined,
+            pressScreen: screenPt,
+          };
+        } else if (linkHit && !e.shiftKey) {
+          interactionRef.current = {
+            type: 'link_click',
+            url: linkHit.url,
+            pressScreen: screenPt,
           };
         }
         return;
@@ -1134,26 +1185,46 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       }
 
       // Highlight Mindmap Quick-Connect dots on hover
+      let foundDot: { itemId: string; port: CardinalPort } | null = null;
       if (tool === 'select' && selectedIdsRef.current.size === 1) {
         const single = docRef.current.items.find(
           (i) => !i.deleted && selectedIdsRef.current.has(i.id) && !i.locked,
         );
         if (single) {
           const dots = getItemConnectDotWorldPoints(single, curVp.zoom);
-          let found: { itemId: string; port: CardinalPort } | null = null;
           for (const d of dots) {
             const ds = worldToScreen(d.worldPt, curVp);
             if (Math.hypot(ds.x - screenPt.x, ds.y - screenPt.y) <= 13) {
-              found = { itemId: single.id, port: d.port };
+              foundDot = { itemId: single.id, port: d.port };
               break;
             }
           }
-          setHoverConnectDot(found);
-        } else if (hoverConnectDot) {
-          setHoverConnectDot(null);
         }
-      } else if (hoverConnectDot) {
-        setHoverConnectDot(null);
+      }
+      if (
+        foundDot?.itemId !== hoverConnectDot?.itemId ||
+        foundDot?.port !== hoverConnectDot?.port
+      ) {
+        setHoverConnectDot(foundDot);
+      }
+
+      // Detect hovered hyperlink for pointer cursor & clickable preview pill
+      if (tool === 'select' && !foundDot && !inlineEditRef.current) {
+        const hit = findTopItemAt(worldPt);
+        const link = hit ? hitTestHyperlink(hit, worldPt) : null;
+        if (link) {
+          if (
+            !hoverLink ||
+            hoverLink.url !== link.url ||
+            Math.hypot(hoverLink.screenX - screenPt.x, hoverLink.screenY - screenPt.y) > 10
+          ) {
+            setHoverLink({ url: link.url, raw: link.raw, screenX: screenPt.x, screenY: screenPt.y });
+          }
+        } else if (hoverLink) {
+          setHoverLink(null);
+        }
+      } else if (hoverLink) {
+        setHoverLink(null);
       }
       return;
     }
@@ -1376,8 +1447,12 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         setAlignGuides([]);
       }
 
-      // Live TextBox word-wrap & auto-height (matches ArchBoard Desktop v1.1.3 — text NEVER clips!)
-      let nextData = orig.data;
+      // Track Shift+Drag geometry-only custom frame resize (matches Desktop!)
+      const shiftHeld = e.shiftKey;
+      mode.shiftGeometryOnly = shiftHeld;
+
+      // Live TextBox word-wrap & auto-height (hold Shift for custom height/frame without auto-snap)
+      let nextData: Record<string, unknown> = { ...orig.data };
       if (orig.kind === 'text') {
         if (newW < 48) {
           if (h.includes('l')) newX = newX + newW - 48;
@@ -1392,14 +1467,35 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
           Boolean(orig.data.bold),
           Boolean(orig.data.italic),
         );
-        if (h === 'ml' || h === 'mr') {
-          newH = reqH;
-          newY = orig.y;
+        if (!shiftHeld) {
+          if (h === 'ml' || h === 'mr') {
+            newH = reqH;
+            newY = orig.y;
+          } else if (newH < reqH) {
+            if (h.includes('t')) newY = newY + newH - reqH;
+            newH = reqH;
+          }
         } else if (newH < reqH) {
           if (h.includes('t')) newY = newY + newH - reqH;
           newH = reqH;
         }
-        nextData = { ...orig.data, fixed_width: true };
+        nextData.fixed_width = true;
+      } else if (orig.kind === 'shape' && ['rect', 'ellipse'].includes(String(orig.data.shape_type ?? 'rect'))) {
+        // Shift+Drag on text-bearing Shape = Geometry-only custom resize (keep font size fixed, reflow only)
+        if (shiftHeld) {
+          if (mode.startEffFontSize !== undefined) {
+            nextData.font_size = mode.startEffFontSize;
+          }
+          nextData.text_ref_w = Math.round(newW * 10) / 10;
+          nextData.text_ref_h = Math.round(newH * 10) / 10;
+        } else {
+          if (orig.data.font_size !== undefined) nextData.font_size = orig.data.font_size;
+          else delete nextData.font_size;
+          if (orig.data.text_ref_w !== undefined) nextData.text_ref_w = orig.data.text_ref_w;
+          else delete nextData.text_ref_w;
+          if (orig.data.text_ref_h !== undefined) nextData.text_ref_h = orig.data.text_ref_h;
+          else delete nextData.text_ref_h;
+        }
       }
 
       const nextItems = curDoc.items.map((it) =>
@@ -1511,6 +1607,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const { screenPt } = getPointerCoords(e);
     const mode = interactionRef.current;
     interactionRef.current = { type: 'idle' };
     setAlignGuides([]);
@@ -1541,18 +1638,35 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       return;
     }
 
+    if (mode.type === 'link_click') {
+      const dist = Math.hypot(screenPt.x - mode.pressScreen.x, screenPt.y - mode.pressScreen.y);
+      if (dist < 5 && e.button === 0) {
+        window.open(normalizeUrl(mode.url), '_blank', 'noopener,noreferrer');
+        onStatusToast?.('Opened link in browser');
+      }
+      return;
+    }
+
     if (mode.type === 'move') {
       if (mode.moved) {
         onCommitDoc({ ...curDoc, updated_at: utcNowIso() }, mode.ctrlDuplicated ? 'Duplicate Items' : 'Move Items');
+      } else if (mode.pressedUrl && mode.pressScreen && e.button === 0) {
+        const dist = Math.hypot(screenPt.x - mode.pressScreen.x, screenPt.y - mode.pressScreen.y);
+        if (dist < 5) {
+          window.open(normalizeUrl(mode.pressedUrl), '_blank', 'noopener,noreferrer');
+          onStatusToast?.('Opened link in browser');
+        }
       }
       return;
     }
 
     if (mode.type === 'resize') {
-      // Final tight height fit on TextBox after resize release (unless Shift held)
+      // Final fit-to-text on resize release (unless Shift held -> geometry-only custom frame!)
       let finalDoc = curDoc;
       const orig = mode.originItem;
-      if (orig.kind === 'text' && mode.handle !== 'rot' && !e.shiftKey) {
+      const geomOnly = mode.shiftGeometryOnly || e.shiftKey;
+
+      if (orig.kind === 'text' && mode.handle !== 'rot' && !geomOnly) {
         const nextItems = curDoc.items.map((it) => {
           if (it.id !== orig.id) return it;
           const txt = String(it.data.text ?? '');
@@ -1568,7 +1682,43 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
           return { ...it, y: Math.round(newY * 10) / 10, width: w, height: h, data: { ...it.data, fixed_width: true } };
         });
         finalDoc = { ...curDoc, items: updateAttachedConnectors(nextItems, new Set([orig.id])) };
+      } else if (
+        orig.kind === 'shape' &&
+        ['rect', 'ellipse'].includes(String(orig.data.shape_type ?? 'rect')) &&
+        mode.handle !== 'rot' &&
+        !geomOnly &&
+        Boolean(orig.data.font_size_manual)
+      ) {
+        // Manual font size set on Shape -> refit bounding box snugly to wrapped text (exact Desktop parity!)
+        const nextItems = curDoc.items.map((it) => {
+          if (it.id !== orig.id) return it;
+          const txt = String(it.data.text ?? '');
+          if (!txt.trim()) return it;
+          const stype = String(it.data.shape_type ?? 'rect');
+          const fs = Number(it.data.font_size ?? 14);
+          const { w: fitW, h: fitH } = computeShapeFitToTextAtWidth(txt, fs, it.width, stype);
+          const newX = mode.handle.includes('l')
+            ? it.x + it.width - fitW
+            : mode.handle.includes('r')
+              ? it.x
+              : it.x + (it.width - fitW) * 0.5;
+          const newY = mode.handle.includes('t')
+            ? it.y + it.height - fitH
+            : mode.handle.includes('b')
+              ? it.y
+              : it.y + (it.height - fitH) * 0.5;
+          return {
+            ...it,
+            x: Math.round(newX * 10) / 10,
+            y: Math.round(newY * 10) / 10,
+            width: fitW,
+            height: fitH,
+            data: { ...it.data, text_ref_w: fitW, text_ref_h: fitH },
+          };
+        });
+        finalDoc = { ...curDoc, items: updateAttachedConnectors(nextItems, new Set([orig.id])) };
       }
+
       onCommitDoc({ ...finalDoc, updated_at: utcNowIso() }, 'Transform Item');
       return;
     }
@@ -1810,7 +1960,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       weight = 500;
     } else {
       localRect = { x: item.x + 14, y: item.y + 10, w: Math.max(40, item.width - 28), h: Math.max(24, item.height - 20) };
-      fontSize = Number(item.data.font_size ?? 14);
+      fontSize = resolveShapeFontSize(item);
       const fcol = String(item.data.fill_color ?? 'transparent');
       const isDarkBg = fcol && fcol !== 'transparent' ? parseInt(fcol.slice(1, 3), 16) < 120 : preset.isDark;
       color = String(item.data.text_color ?? (isDarkBg ? '#F8FAFC' : '#0F172A'));
@@ -1847,7 +1997,9 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
             ? 'cursor-none'
             : hoverConnectDot
               ? 'cursor-crosshair'
-              : 'cursor-default';
+              : hoverLink
+                ? 'cursor-pointer'
+                : 'cursor-default';
 
   return (
     <div
@@ -1865,9 +2017,23 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerLeave={() => setHoverLink(null)}
         onDoubleClick={handleDoubleClick}
         onContextMenu={(e) => e.preventDefault()}
       />
+
+      {hoverLink && !inlineEdit && (
+        <div
+          className="link-hover-pill"
+          style={{
+            left: Math.min(Math.max(12, hoverLink.screenX + 12), Math.max(12, size.width - 280)),
+            top: Math.min(Math.max(12, hoverLink.screenY + 18), Math.max(12, size.height - 44)),
+          }}
+        >
+          <span className="link-hover-url">{hoverLink.url}</span>
+          <span className="link-hover-hint">↗ Click to open</span>
+        </div>
+      )}
 
       {inlineEdit && inlineOverlayStyle && (
         <textarea

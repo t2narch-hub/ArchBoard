@@ -29,12 +29,60 @@ export interface FindMatch {
   snippet: string;
 }
 
-const URL_RE = /\b(?:https?:\/\/|www\.)[^\s<>()]+/gi;
+const URL_RE =
+  /(?:https?:\/\/[^\s<>"']+|www\.[^\s<>"']+|(?<![@\w/.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|io|vn|dev|app|co|edu|gov|ai|me|so|gg|info|biz|tv|xyz)(?:\/[^\s<>"']*)?)/gi;
+
+function trimUrlTrailingPunct(raw: string): string {
+  let s = raw;
+  while (s.length > 0 && /[.,;:!?'"\]]$/.test(s)) {
+    s = s.slice(0, -1);
+  }
+  while (s.endsWith(')') && (s.match(/\(/g)?.length ?? 0) < (s.match(/\)/g)?.length ?? 0)) {
+    s = s.slice(0, -1);
+  }
+  return s;
+}
+
+export interface TextLinkSegment {
+  text: string;
+  url: string | null;
+}
+
+export function splitLineIntoLinkSegments(line: string): TextLinkSegment[] {
+  if (!line) return [{ text: '', url: null }];
+  const re = new RegExp(URL_RE.source, 'gi');
+  const segments: TextLinkSegment[] = [];
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(line)) !== null) {
+    const start = m.index;
+    const rawMatch = m[0];
+    const clean = trimUrlTrailingPunct(rawMatch);
+    if (!clean) continue;
+    if (start > lastIdx) {
+      segments.push({ text: line.slice(lastIdx, start), url: null });
+    }
+    segments.push({ text: clean, url: normalizeUrl(clean) });
+    lastIdx = start + clean.length;
+    re.lastIndex = lastIdx;
+  }
+  if (lastIdx < line.length) {
+    segments.push({ text: line.slice(lastIdx), url: null });
+  }
+  return segments.length ? segments : [{ text: line, url: null }];
+}
 
 export function extractUrls(text: string): string[] {
   if (!text) return [];
-  const matches = text.match(URL_RE);
-  return matches ? matches.map((m) => m.replace(/[.,;:!?)'"]+$/, '')) : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const seg of splitLineIntoLinkSegments(text)) {
+    if (seg.url && !seen.has(seg.url)) {
+      seen.add(seg.url);
+      out.push(seg.url);
+    }
+  }
+  return out;
 }
 
 export function normalizeUrl(raw: string): string {
@@ -527,6 +575,269 @@ export function computeTextboxWrappedSize(
     w: Math.round(boxW),
     h: Math.round(Math.max(baseMinH, Math.ceil(lines.length * lh) + padY)),
   };
+}
+
+// ------------------------------------------------------------------
+// Shape / Geometry Text Adaptive Scaling & Fit-to-Text (Desktop Parity)
+// ------------------------------------------------------------------
+
+export function shapeTextInnerRect(w: number, h: number, shapeType = 'rect'): Rect {
+  if (shapeType === 'ellipse') {
+    const mx = Math.max(16, w * 0.16);
+    const my = Math.max(12, h * 0.16);
+    return { x: mx, y: my, w: Math.max(20, w - mx * 2), h: Math.max(18, h - my * 2) };
+  }
+  return { x: 14, y: 10, w: Math.max(20, w - 28), h: Math.max(18, h - 20) };
+}
+
+export function computeSmartAdaptiveFontSize(
+  text: string,
+  baseFontSize: number,
+  innerW: number,
+  innerH: number,
+  scaleHint = 1.0,
+): number {
+  if (!text.trim()) return Math.max(8, Math.round(baseFontSize));
+  const iw = Math.max(24, innerW);
+  const ih = Math.max(18, innerH);
+  const target = Math.max(9, Math.min(56, Math.round(baseFontSize * Math.max(0.55, Math.min(2.8, scaleHint)))));
+
+  const fits = (sz: number): boolean => {
+    const px = Math.round(sz * 1.25);
+    const lh = Math.max(px * 1.35, 20);
+    const fontCss = buildCssFont(sz, false, false, 500);
+    const lines = wrapTextLines(text, iw, fontCss, px);
+    return lines.length * lh <= ih + 2;
+  };
+
+  let sz = target;
+  while (sz > 8 && !fits(sz)) {
+    sz -= 1;
+  }
+  return sz;
+}
+
+export function resolveShapeFontSize(item: BoardItem): number {
+  const baseFs = Math.max(8, Math.round(Number(item.data.font_size ?? 14)));
+  if (item.data.font_size_manual) {
+    return baseFs;
+  }
+  const text = String(item.data.text ?? '');
+  if (!text.trim()) return baseFs;
+  const stype = String(item.data.shape_type ?? 'rect');
+  const inner = shapeTextInnerRect(item.width, item.height, stype);
+  const refW = Number(item.data.text_ref_w ?? 0);
+  const refH = Number(item.data.text_ref_h ?? 0);
+  const scaleHint =
+    refW > 10 && refH > 10 ? Math.sqrt((item.width * item.height) / Math.max(1, refW * refH)) : 1.0;
+  return computeSmartAdaptiveFontSize(text, baseFs, inner.w, inner.h, scaleHint);
+}
+
+/**
+ * Auto-expand a Shape geometry when typing text: wraps at current width -> grows vertically,
+ * then horizontally if overly tall/narrow (matches Desktop `compute_shape_autofit_size`).
+ */
+export function computeShapeAutofitSize(
+  text: string,
+  fontSize: number,
+  curW: number,
+  curH: number,
+  shapeType = 'rect',
+): { w: number; h: number } {
+  let w = Math.max(80, curW);
+  let h = Math.max(48, curH);
+  if (!text.trim()) return { w: Math.round(w * 10) / 10, h: Math.round(h * 10) / 10 };
+
+  const px = Math.round(fontSize * 1.25);
+  const lh = Math.max(px * 1.35, 20);
+  const fontCss = buildCssFont(fontSize, false, false, 500);
+  const isEllipse = shapeType === 'ellipse';
+  const padY = 20;
+
+  const measureH = (targetW: number): number => {
+    const pxPad = isEllipse ? Math.max(32, targetW * 0.32) : 28;
+    const innerW = Math.max(36, targetW - pxPad);
+    const lines = wrapTextLines(text, innerW, fontCss, px);
+    return lines.length * lh;
+  };
+
+  let reqH = measureH(w);
+  const neededH = isEllipse ? reqH / 0.68 : reqH + padY;
+  if (neededH > h) h = neededH;
+
+  const words = text.split(/\s+/).filter(Boolean);
+  let longestWord = 0;
+  for (const tok of words) {
+    longestWord = Math.max(longestWord, measureTextWidth(tok, fontCss, px));
+  }
+  const minWForWord = isEllipse ? longestWord / 0.68 + 14 : longestWord + 34;
+  if (minWForWord > w) {
+    w = Math.min(640, minWForWord);
+    reqH = measureH(w);
+    h = Math.max(curH, isEllipse ? reqH / 0.68 : reqH + padY);
+  }
+
+  const maxRatio = isEllipse ? 0.85 : 0.92;
+  while (h > w * maxRatio && w < 560) {
+    w = Math.min(560, w + 36);
+    reqH = measureH(w);
+    h = Math.max(curH, isEllipse ? reqH / 0.68 : reqH + padY);
+  }
+
+  return { w: Math.round(w * 10) / 10, h: Math.round(h * 10) / 10 };
+}
+
+/**
+ * Fit a Shape frame snugly to wrapped `text` at fixed `fontSize`, respecting `targetW` as wrap width.
+ * Mirrors Desktop `compute_shape_fit_to_text_at_width` — shrinks excess padding and hugs text cleanly.
+ */
+export function computeShapeFitToTextAtWidth(
+  text: string,
+  fontSize: number,
+  targetW: number,
+  shapeType = 'rect',
+  minW = 72,
+  minH = 40,
+): { w: number; h: number } {
+  const px = Math.round(fontSize * 1.25);
+  const lh = Math.max(px * 1.35, 20);
+  const fontCss = buildCssFont(fontSize, false, false, 500);
+  const isEllipse = shapeType === 'ellipse';
+  const padX = 34;
+  const padY = 24;
+
+  if (!text.trim()) {
+    return {
+      w: Math.round(Math.max(minW, targetW) * 10) / 10,
+      h: Math.round(Math.max(minH, lh + padY) * 10) / 10,
+    };
+  }
+
+  const words = text.split(/\s+/).filter(Boolean);
+  let longestWord = 0;
+  for (const tok of words) {
+    longestWord = Math.max(longestWord, measureTextWidth(tok, fontCss, px));
+  }
+  const minInnerForWord = Math.ceil(longestWord) + 6;
+  const rawW = Math.max(minW, targetW);
+  const wrapInnerW = isEllipse ? Math.max(minInnerForWord, rawW * 0.68) : Math.max(minInnerForWord, rawW - padX);
+
+  const lines = wrapTextLines(text, wrapInnerW, fontCss, px);
+  let maxLineW = 0;
+  for (const line of lines) {
+    maxLineW = Math.max(maxLineW, measureTextWidth(line, fontCss, px));
+  }
+  const actualInnerW = Math.max(minInnerForWord, Math.ceil(maxLineW) + 4);
+  const actualInnerH = Math.max(Math.ceil(lh), Math.ceil(lines.length * lh));
+
+  const fitW = isEllipse ? Math.max(minW, Math.ceil(actualInnerW / 0.68) + 8) : Math.max(minW, actualInnerW + padX);
+  const fitH = isEllipse ? Math.max(minH, Math.ceil(actualInnerH / 0.68) + 8) : Math.max(minH, actualInnerH + padY);
+  return { w: Math.round(fitW * 10) / 10, h: Math.round(fitH * 10) / 10 };
+}
+
+// ------------------------------------------------------------------
+// Exact Hyperlink Span Layout & Hit-Testing (Desktop Parity)
+// ------------------------------------------------------------------
+
+export interface PositionedLinkSpan {
+  text: string;
+  url: string | null;
+  x: number;
+  w: number;
+}
+
+export function layoutLineLinkSpans(
+  line: string,
+  fontCss: string,
+  fallbackPx: number,
+  rectX: number,
+  rectW: number,
+  align: TextAlignMode,
+): PositionedLinkSpan[] {
+  const segments = splitLineIntoLinkSegments(line);
+  const widths = segments.map((s) => measureTextWidth(s.text, fontCss, fallbackPx));
+  const totalW = widths.reduce((a, b) => a + b, 0);
+  let curX = align === 'center' ? rectX + (rectW - totalW) * 0.5 : align === 'right' ? rectX + (rectW - totalW) : rectX;
+  return segments.map((seg, idx) => {
+    const span: PositionedLinkSpan = { text: seg.text, url: seg.url, x: curX, w: widths[idx] };
+    curX += widths[idx];
+    return span;
+  });
+}
+
+export function hitTestHyperlink(
+  item: BoardItem,
+  worldPt: Point,
+): { url: string; raw: string } | null {
+  if (item.deleted) return null;
+  const text = String(item.data.text ?? '');
+  if (!text || extractUrls(text).length === 0) return null;
+
+  let localPt: Point;
+  let rect: Rect;
+  let fontSize: number;
+  let bold = false;
+  let italic = false;
+  let weight: number | undefined;
+  let valignCenter = false;
+
+  if (item.kind === 'text') {
+    localPt = worldToItemLocal(item, worldPt);
+    rect = { x: 6, y: 4, w: Math.max(16, item.width - 12), h: Math.max(16, item.height - 8) };
+    fontSize = Number(item.data.font_size ?? 18);
+    bold = Boolean(item.data.bold);
+    italic = Boolean(item.data.italic);
+  } else if (item.kind === 'sticky') {
+    localPt = worldToItemLocal(item, worldPt);
+    rect = { x: 14, y: 18, w: Math.max(20, item.width - 28), h: Math.max(20, item.height - 30) };
+    fontSize = Number(item.data.font_size ?? 14);
+  } else if (item.kind === 'callout') {
+    localPt = worldPt;
+    const bp = (item.data.box_pt as [number, number] | undefined) ?? [item.x + 120, item.y - 60];
+    const bw = Number(item.data.box_w ?? 190);
+    const bh = Number(item.data.box_h ?? 64);
+    rect = { x: bp[0] + 10, y: bp[1] + 6, w: Math.max(20, bw - 20), h: Math.max(16, bh - 12) };
+    fontSize = Number(item.data.font_size ?? 12);
+    weight = 500;
+    valignCenter = true;
+  } else if (item.kind === 'shape' && ['rect', 'ellipse'].includes(String(item.data.shape_type ?? 'rect'))) {
+    localPt = worldToItemLocal(item, worldPt);
+    rect = shapeTextInnerRect(item.width, item.height, String(item.data.shape_type ?? 'rect'));
+    fontSize = resolveShapeFontSize(item);
+    weight = 500;
+    valignCenter = true;
+  } else {
+    return null;
+  }
+
+  if (
+    localPt.x < rect.x - 4 ||
+    localPt.x > rect.x + rect.w + 4 ||
+    localPt.y < rect.y - 4 ||
+    localPt.y > rect.y + rect.h + 4
+  ) {
+    return null;
+  }
+
+  const px = Math.round(fontSize * 1.25);
+  const lh = Math.max(px * 1.35, 20);
+  const fontCss = buildCssFont(fontSize, bold, italic, weight);
+  const align = resolveTextAlign(item);
+  const lines = wrapTextLines(text, Math.max(16, rect.w), fontCss, px);
+  const totalH = lines.length * lh;
+  const startY = valignCenter ? rect.y + Math.max(0, (rect.h - totalH) * 0.5) : rect.y;
+
+  const rowIdx = Math.floor((localPt.y - startY) / lh);
+  if (rowIdx < 0 || rowIdx >= lines.length) return null;
+
+  const spans = layoutLineLinkSpans(lines[rowIdx], fontCss, px, rect.x, rect.w, align);
+  for (const span of spans) {
+    if (!span.url) continue;
+    if (localPt.x >= span.x - 3 && localPt.x <= span.x + span.w + 3) {
+      return { url: span.url, raw: span.text };
+    }
+  }
+  return null;
 }
 
 // ------------------------------------------------------------------

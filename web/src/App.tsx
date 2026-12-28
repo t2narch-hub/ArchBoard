@@ -18,10 +18,13 @@ import {
   utcNowIso,
 } from './types/board';
 import {
+  computeShapeAutofitSize,
+  computeShapeFitToTextAtWidth,
   computeTextboxAutofitSize,
   computeTextboxWrappedSize,
   findMatchesInDocument,
   itemBoundingRect,
+  resolveShapeFontSize,
 } from './core/geometry';
 import {
   deleteStoredBoard,
@@ -1179,7 +1182,26 @@ export function App() {
                         : computeTextboxAutofitSize(txt, val, Boolean(it.data.bold), Boolean(it.data.italic));
                       return { ...it, width: dims.w, height: dims.h, data: d };
                     }
-                    if (it.kind === 'shape') d.font_size_manual = true;
+                    if (it.kind === 'shape' && ['rect', 'ellipse'].includes(String(it.data.shape_type ?? 'rect'))) {
+                      d.font_size_manual = true;
+                      const txt = String(it.data.text ?? '');
+                      if (txt.trim()) {
+                        const stype = String(it.data.shape_type ?? 'rect');
+                        const dims = computeShapeAutofitSize(txt, val, it.width, it.height, stype);
+                        const cx = it.x + it.width * 0.5;
+                        const cy = it.y + it.height * 0.5;
+                        d.text_ref_w = dims.w;
+                        d.text_ref_h = dims.h;
+                        return {
+                          ...it,
+                          x: Math.round((cx - dims.w * 0.5) * 10) / 10,
+                          y: Math.round((cy - dims.h * 0.5) * 10) / 10,
+                          width: dims.w,
+                          height: dims.h,
+                          data: d,
+                        };
+                      }
+                    }
                     return { ...it, data: d };
                   }, 'Change Font Size')
                 }
@@ -1189,6 +1211,35 @@ export function App() {
                     if (it.kind === 'text') d.align = align;
                     return { ...it, data: d };
                   }, 'Change Text Align')
+                }
+                onFitFrameToText={() =>
+                  mutateSelected((it) => {
+                    const txt = String(it.data.text ?? '');
+                    if (!txt.trim()) return it;
+                    if (it.kind === 'text') {
+                      const fs = Number(it.data.font_size ?? 18);
+                      const dims = computeTextboxAutofitSize(txt, fs, Boolean(it.data.bold), Boolean(it.data.italic));
+                      const d = { ...it.data };
+                      delete d.fixed_width;
+                      return { ...it, width: dims.w, height: dims.h, data: d };
+                    }
+                    if (it.kind === 'shape' && ['rect', 'ellipse'].includes(String(it.data.shape_type ?? 'rect'))) {
+                      const stype = String(it.data.shape_type ?? 'rect');
+                      const fs = resolveShapeFontSize(it);
+                      const dims = computeShapeFitToTextAtWidth(txt, fs, it.width, stype);
+                      const cx = it.x + it.width * 0.5;
+                      const cy = it.y + it.height * 0.5;
+                      return {
+                        ...it,
+                        x: Math.round((cx - dims.w * 0.5) * 10) / 10,
+                        y: Math.round((cy - dims.h * 0.5) * 10) / 10,
+                        width: dims.w,
+                        height: dims.h,
+                        data: { ...it.data, font_size: fs, font_size_manual: true, text_ref_w: dims.w, text_ref_h: dims.h },
+                      };
+                    }
+                    return it;
+                  }, 'Fit Frame to Text')
                 }
                 onChangeOpacity={(op) => mutateSelected((it) => ({ ...it, opacity: op }), 'Change Opacity')}
                 onToggleLock={() => {

@@ -9,9 +9,14 @@ import {
 import { threeWayMerge } from '../merge';
 import {
   computeResizeSnap,
+  computeShapeFitToTextAtWidth,
   computeTextboxWrappedSize,
+  extractUrls,
   findMatchesInDocument,
+  hitTestHyperlink,
+  resolveShapeFontSize,
   simplifyPoints,
+  splitLineIntoLinkSegments,
   splitStrokeByEraser,
   wrapTextLines,
 } from '../geometry';
@@ -177,5 +182,76 @@ describe('ArchBoard Web geometry, TextBox wrap & search', () => {
     expect(snapBottom.dy).toBe(3);
     expect(snapBottom.guides[0].orient).toBe('h');
     expect(snapBottom.guides[0].coord).toBe(200);
+  });
+
+  it('fits shape bounding box snugly to wrapped text and respects manual vs adaptive font scaling', () => {
+    const snug = computeShapeFitToTextAtWidth('Short Label', 14, 420, 'rect');
+    expect(snug.w).toBeLessThan(260);
+    expect(snug.h).toBeLessThan(80);
+
+    const wrapped = computeShapeFitToTextAtWidth(
+      'ArchBoard architectural diagram node with longer wrapped content',
+      16,
+      190,
+      'rect',
+    );
+    expect(wrapped.w).toBeLessThanOrEqual(200);
+    expect(wrapped.h).toBeGreaterThan(snug.h * 2);
+
+    const autoShape = makeItem({
+      id: 's_auto',
+      kind: 'shape',
+      width: 360,
+      height: 160,
+      data: { shape_type: 'rect', text: 'Node', font_size: 14, text_ref_w: 180, text_ref_h: 80 },
+    });
+    expect(resolveShapeFontSize(autoShape)).toBeGreaterThan(14);
+
+    const manualShape = makeItem({
+      id: 's_manual',
+      kind: 'shape',
+      width: 360,
+      height: 160,
+      data: {
+        shape_type: 'rect',
+        text: 'Node',
+        font_size: 18,
+        font_size_manual: true,
+        text_ref_w: 180,
+        text_ref_h: 80,
+      },
+    });
+    expect(resolveShapeFontSize(manualShape)).toBe(18);
+  });
+
+  it('detects hyperlinks accurately and hit-tests only the URL span inside text items', () => {
+    const sample = 'Spec: https://github.com/t2narch-hub/ArchBoard, docs at www.google.com and arch.io/plan (not Plan_L1.pdf).';
+    expect(extractUrls(sample)).toEqual([
+      'https://github.com/t2narch-hub/ArchBoard',
+      'https://www.google.com',
+      'https://arch.io/plan',
+    ]);
+
+    const segs = splitLineIntoLinkSegments('Visit https://example.com now');
+    expect(segs).toEqual([
+      { text: 'Visit ', url: null },
+      { text: 'https://example.com', url: 'https://example.com' },
+      { text: ' now', url: null },
+    ]);
+
+    const tb = makeItem({
+      id: 'link_tb',
+      kind: 'text',
+      x: 100,
+      y: 100,
+      width: 420,
+      height: 44,
+      data: { text: 'Docs: https://example.com', font_size: 18 },
+    });
+    // Clicking over "Docs:" prefix -> null
+    expect(hitTestHyperlink(tb, { x: 112, y: 116 })).toBeNull();
+    // Clicking over "https://example.com" -> returns normalized URL
+    const hit = hitTestHyperlink(tb, { x: 220, y: 116 });
+    expect(hit?.url).toBe('https://example.com');
   });
 });
