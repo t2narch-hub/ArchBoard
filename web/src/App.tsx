@@ -18,6 +18,7 @@ import {
   utcNowIso,
 } from './types/board';
 import {
+  arrangeMindmapLayout,
   computeShapeAutofitSize,
   computeShapeFitToTextAtWidth,
   computeTextboxAutofitSize,
@@ -26,6 +27,7 @@ import {
   findMatchesInDocument,
   itemBoundingRect,
   resolveShapeFontSize,
+  selectionHasMindmapConnections,
 } from './core/geometry';
 import {
   deleteStoredBoard,
@@ -405,6 +407,11 @@ export function App() {
   const selectedItems = useMemo(() => {
     if (!activeBoard) return [];
     return activeBoard.doc.items.filter((i) => !i.deleted && selectedIds.has(i.id));
+  }, [activeBoard, selectedIds]);
+
+  const hasMindmapConnections = useMemo(() => {
+    if (!activeBoard || !selectedIds.size) return false;
+    return selectionHasMindmapConnections(activeBoard.doc, selectedIds);
   }, [activeBoard, selectedIds]);
 
   const findMatches = useMemo(() => {
@@ -1002,6 +1009,18 @@ export function App() {
     [activeBoard, selectedIds, handleCommitDoc],
   );
 
+  const handleArrangeMindmap = useCallback(
+    (direction: 'lr' | 'tb') => {
+      if (!activeBoard || !selectedIds.size) return;
+      const res = arrangeMindmapLayout(activeBoard.doc, selectedIds, direction);
+      if (!res.changed) return;
+      const synced = updateAttachedConnectors(res.items, res.movedIds);
+      handleCommitDoc({ ...activeBoard.doc, updated_at: utcNowIso(), items: synced });
+      showToast(direction === 'lr' ? 'Arranged Mindmap (Left → Right)' : 'Arranged Mindmap (Top → Bottom)');
+    },
+    [activeBoard, selectedIds, handleCommitDoc, showToast],
+  );
+
   // Global Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1277,6 +1296,8 @@ export function App() {
                 }}
                 onDelete={handleDeleteSelected}
                 onQuickAlign={handleQuickAlign}
+                hasMindmapConnections={hasMindmapConnections}
+                onArrangeMindmap={handleArrangeMindmap}
               />
 
               <FindBar

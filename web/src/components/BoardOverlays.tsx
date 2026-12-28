@@ -219,6 +219,8 @@ interface ContextBarProps {
   onSendToBack: () => void;
   onDelete: () => void;
   onQuickAlign: (mode: 'left' | 'center_x' | 'right' | 'top' | 'center_y' | 'bottom' | 'match_width') => void;
+  hasMindmapConnections: boolean;
+  onArrangeMindmap: (direction: 'lr' | 'tb') => void;
 }
 
 export const ContextBar: React.FC<ContextBarProps> = ({
@@ -236,8 +238,10 @@ export const ContextBar: React.FC<ContextBarProps> = ({
   onSendToBack,
   onDelete,
   onQuickAlign,
+  hasMindmapConnections,
+  onArrangeMindmap,
 }) => {
-  const [openMenu, setOpenMenu] = useState<'color' | 'fill' | 'textColor' | 'align' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'color' | 'fill' | 'textColor' | 'align' | 'mindmap' | null>(null);
 
   useEffect(() => {
     setOpenMenu(null);
@@ -492,6 +496,43 @@ export const ContextBar: React.FC<ContextBarProps> = ({
                 <button className="popover-item" onClick={() => { onQuickAlign('bottom'); setOpenMenu(null); }}>Align Bottom</button>
                 <div style={{ height: 1, background: 'var(--border-subtle)', margin: '4px 0' }} />
                 <button className="popover-item" onClick={() => { onQuickAlign('match_width'); setOpenMenu(null); }}>Match Width</button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {hasMindmapConnections && (
+          <div className="dropdown-anchor">
+            <button
+              id="btn-arrange-mindmap"
+              className="color-pill-btn"
+              onClick={() => setOpenMenu(openMenu === 'mindmap' ? null : 'mindmap')}
+              title="Quick Arrange Mindmap Hierarchy"
+            >
+              <GitBranch size={15} />
+              <span>Arrange Mindmap</span>
+              <ChevronDown size={13} />
+            </button>
+            {openMenu === 'mindmap' && (
+              <div className="popover-menu" style={{ minWidth: 210 }}>
+                <button
+                  className="popover-item"
+                  onClick={() => {
+                    onArrangeMindmap('lr');
+                    setOpenMenu(null);
+                  }}
+                >
+                  Horizontal (Left → Right)
+                </button>
+                <button
+                  className="popover-item"
+                  onClick={() => {
+                    onArrangeMindmap('tb');
+                    setOpenMenu(null);
+                  }}
+                >
+                  Vertical (Top → Bottom)
+                </button>
               </div>
             )}
           </div>

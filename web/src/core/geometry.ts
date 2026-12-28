@@ -1,4 +1,4 @@
-import { BoardDocument, BoardItem, CardinalPort, TextAlignMode } from '../types/board';
+import { BoardDocument, BoardItem, CardinalPort, TextAlignMode, utcNowIso } from '../types/board';
 
 export interface Rect {
   x: number;
@@ -1162,4 +1162,327 @@ export function findMatchesInDocument(doc: BoardDocument, query: string): FindMa
   }
   matches.sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x);
   return matches;
+}
+
+// ------------------------------------------------------------------
+// Quick Arrange Mindmap (Exact Port of Desktop `scene.py:quick_arrange_mindmap`)
+// ------------------------------------------------------------------
+
+export function extractMindmapSelectionGraph(
+  doc: BoardDocument,
+  selectedIds: Set<string>,
+): { nodes: Map<string, BoardItem>; connectors: BoardItem[] } {
+  const nodes = new Map<string, BoardItem>();
+  if (!selectedIds.size) return { nodes, connectors: [] };
+
+  const activeById = new Map<string, BoardItem>();
+  for (const it of doc.items) {
+    if (!it.deleted) activeById.set(it.id, it);
+  }
+
+  for (const id of selectedIds) {
+    const it = activeById.get(id);
+    if (!it) continue;
+    if (it.kind !== 'connector') {
+      nodes.set(it.id, it);
+    } else {
+      // If user selected connectors directly, include their live endpoint nodes
+      for (const key of ['start_item_id', 'end_item_id'] as const) {
+        const eid = String(it.data[key] ?? '');
+        const endItem = eid ? activeById.get(eid) : undefined;
+        if (endItem && endItem.kind !== 'connector') {
+          nodes.set(endItem.id, endItem);
+        }
+      }
+    }
+  }
+
+  if (nodes.size < 2) return { nodes, connectors: [] };
+
+  const connectors: BoardItem[] = [];
+  for (const it of activeById.values()) {
+    if (it.kind !== 'connector') continue;
+    const sid = String(it.data.start_item_id ?? '');
+    const eid = String(it.data.end_item_id ?? '');
+    if (nodes.has(sid) && nodes.has(eid) && sid !== eid) {
+      connectors.push(it);
+    }
+  }
+
+  return { nodes, connectors };
+}
+
+export function selectionHasMindmapConnections(doc: BoardDocument, selectedIds: Set<string>): boolean {
+  const { nodes, connectors } = extractMindmapSelectionGraph(doc, selectedIds);
+  return nodes.size >= 2 && connectors.length >= 1;
+}
+
+export function arrangeMindmapLayout(
+  doc: BoardDocument,
+  selectedIds: Set<string>,
+  direction: 'lr' | 'tb' = 'lr',
+  hGap = 96,
+  vGap = 34,
+): { items: BoardItem[]; changed: boolean; movedIds: Set<string> } {
+  const { nodes, connectors } = extractMindmapSelectionGraph(doc, selectedIds);
+  if (nodes.size < 2 || connectors.length === 0) {
+    return { items: doc.items, changed: false, movedIds: new Set() };
+  }
+
+  const bounds = new Map<string, Rect>();
+  const sizes = new Map<string, [number, number]>();
+  for (const [nid, item] of nodes.entries()) {
+    const b = itemBoundingRect(item);
+    bounds.set(nid, b);
+    sizes.set(nid, [b.w, b.h]);
+  }
+
+  const adj = new Map<string, string[]>();
+  const inDeg = new Map<string, number>();
+  for (const nid of nodes.keys()) {
+    adj.set(nid, []);
+    inDeg.set(nid, 0);
+  }
+  for (const conn of connectors) {
+    const u = String(conn.data.start_item_id ?? '');
+    const v = String(conn.data.end_item_id ?? '');
+    const list = adj.get(u);
+    if (list && !list.includes(v)) {
+      list.push(v);
+      inDeg.set(v, (inDeg.get(v) ?? 0) + 1);
+    }
+  }
+
+  // Preserve natural spatial order of siblings
+  const cmpSibling = (a: string, b: string): number => {
+    const ba = bounds.get(a)!;
+    const bb = bounds.get(b)!;
+    return direction === 'lr' ? ba.y - bb.y || ba.x - bb.x : ba.x - bb.x || ba.y - bb.y;
+  };
+  const cmpFallback = (a: string, b: string): number => {
+    const ba = bounds.get(a)!;
+    const bb = bounds.get(b)!;
+    return direction === 'lr' ? ba.x - bb.x || ba.y - bb.y : ba.y - bb.y || ba.x - bb.x;
+  };
+
+  for (const list of adj.values()) {
+    list.sort(cmpSibling);
+  }
+
+  let roots = Array.from(nodes.keys())
+    .filter((nid) => (inDeg.get(nid) ?? 0) === 0)
+    .sort(cmpSibling);
+  if (!roots.length) {
+    roots = [Array.from(nodes.keys()).sort(cmpFallback)[0]];
+  }
+
+  // Build cycle-safe spanning forest with BFS levels
+  const visited = new Set<string>();
+  const depth = new Map<string, number>();
+  const treeChildren = new Map<string, string[]>();
+  for (const nid of nodes.keys()) treeChildren.set(nid, []);
+  const forestRoots: string[] = [];
+
+  const visitTree = (rootId: string) => {
+    forestRoots.push(rootId);
+    visited.add(rootId);
+    depth.set(rootId, 0);
+    const queue = [rootId];
+    while (queue.length > 0) {
+      const u = queue.shift()!;
+      for (const v of adj.get(u) ?? []) {
+        if (!visited.has(v)) {
+          visited.add(v);
+          depth.set(v, (depth.get(u) ?? 0) + 1);
+          treeChildren.get(u)!.push(v);
+          queue.push(v);
+        }
+      }
+    }
+  };
+
+  for (const r of roots) {
+    if (!visited.has(r)) visitTree(r);
+  }
+  for (const rem of Array.from(nodes.keys()).sort(cmpFallback)) {
+    if (!visited.has(rem)) visitTree(rem);
+  }
+
+  const maxDepth = Math.max(0, ...Array.from(depth.values()));
+  const newPos = new Map<string, [number, number]>();
+
+  const allBounds = Array.from(bounds.values());
+  const anchorX = Math.min(...allBounds.map((b) => b.x));
+  const anchorY = Math.min(...allBounds.map((b) => b.y));
+
+  if (direction === 'lr') {
+    // Left -> Right: exact left-edge alignment per depth column, uniform vertical spacing
+    const colW = new Array<number>(maxDepth + 1).fill(0);
+    for (const [nid, d] of depth.entries()) {
+      colW[d] = Math.max(colW[d], sizes.get(nid)![0]);
+    }
+    const colX = new Array<number>(maxDepth + 1).fill(anchorX);
+    for (let d = 1; d <= maxDepth; d++) {
+      colX[d] = colX[d - 1] + colW[d - 1] + hGap;
+    }
+
+    const subH = new Map<string, number>();
+    const calcSubH = (u: string): number => {
+      const ch = treeChildren.get(u) ?? [];
+      const h = sizes.get(u)![1];
+      if (!ch.length) {
+        subH.set(u, h);
+        return h;
+      }
+      const total = ch.reduce((acc, c) => acc + calcSubH(c), 0) + vGap * (ch.length - 1);
+      const val = Math.max(h, total);
+      subH.set(u, val);
+      return val;
+    };
+
+    const placeLR = (u: string, yStart: number) => {
+      const ch = treeChildren.get(u) ?? [];
+      const h = sizes.get(u)![1];
+      const x = colX[depth.get(u) ?? 0];
+      if (!ch.length) {
+        newPos.set(u, [x, yStart + ((subH.get(u) ?? h) - h) * 0.5]);
+        return;
+      }
+      const childrenTotal = ch.reduce((acc, c) => acc + (subH.get(c) ?? 0), 0) + vGap * (ch.length - 1);
+      let cy = yStart + Math.max(0, ((subH.get(u) ?? h) - childrenTotal) * 0.5);
+      for (const c of ch) {
+        placeLR(c, cy);
+        cy += (subH.get(c) ?? 0) + vGap;
+      }
+      const firstTop = newPos.get(ch[0])![1];
+      const lastChild = ch[ch.length - 1];
+      const lastBot = newPos.get(lastChild)![1] + sizes.get(lastChild)![1];
+      newPos.set(u, [x, (firstTop + lastBot) * 0.5 - h * 0.5]);
+    };
+
+    let curY = anchorY;
+    const treeGap = vGap * 1.6;
+    for (const r of forestRoots) {
+      calcSubH(r);
+      placeLR(r, curY);
+      curY += (subH.get(r) ?? 0) + treeGap;
+    }
+  } else {
+    // Top -> Bottom: exact top-edge alignment per depth row, uniform horizontal spacing
+    const tierGap = Math.max(68, hGap * 0.8);
+    const sibGap = Math.max(28, vGap * 1.15);
+
+    const rowH = new Array<number>(maxDepth + 1).fill(0);
+    for (const [nid, d] of depth.entries()) {
+      rowH[d] = Math.max(rowH[d], sizes.get(nid)![1]);
+    }
+    const rowY = new Array<number>(maxDepth + 1).fill(anchorY);
+    for (let d = 1; d <= maxDepth; d++) {
+      rowY[d] = rowY[d - 1] + rowH[d - 1] + tierGap;
+    }
+
+    const subW = new Map<string, number>();
+    const calcSubW = (u: string): number => {
+      const ch = treeChildren.get(u) ?? [];
+      const w = sizes.get(u)![0];
+      if (!ch.length) {
+        subW.set(u, w);
+        return w;
+      }
+      const total = ch.reduce((acc, c) => acc + calcSubW(c), 0) + sibGap * (ch.length - 1);
+      const val = Math.max(w, total);
+      subW.set(u, val);
+      return val;
+    };
+
+    const placeTB = (u: string, xStart: number) => {
+      const ch = treeChildren.get(u) ?? [];
+      const w = sizes.get(u)![0];
+      const y = rowY[depth.get(u) ?? 0];
+      if (!ch.length) {
+        newPos.set(u, [xStart + ((subW.get(u) ?? w) - w) * 0.5, y]);
+        return;
+      }
+      const childrenTotal = ch.reduce((acc, c) => acc + (subW.get(c) ?? 0), 0) + sibGap * (ch.length - 1);
+      let cx = xStart + Math.max(0, ((subW.get(u) ?? w) - childrenTotal) * 0.5);
+      for (const c of ch) {
+        placeTB(c, cx);
+        cx += (subW.get(c) ?? 0) + sibGap;
+      }
+      const firstL = newPos.get(ch[0])![0];
+      const lastChild = ch[ch.length - 1];
+      const lastR = newPos.get(lastChild)![0] + sizes.get(lastChild)![0];
+      newPos.set(u, [(firstL + lastR) * 0.5 - w * 0.5, y]);
+    };
+
+    let curX = anchorX;
+    const treeGap = sibGap * 1.6;
+    for (const r of forestRoots) {
+      calcSubW(r);
+      placeTB(r, curX);
+      curX += (subW.get(r) ?? 0) + treeGap;
+    }
+  }
+
+  const now = utcNowIso();
+  const updatedMap = new Map<string, BoardItem>();
+  const movedIds = new Set<string>();
+
+  for (const [nid, item] of nodes.entries()) {
+    if (item.locked) {
+      updatedMap.set(nid, item);
+      continue;
+    }
+    const bOrig = bounds.get(nid)!;
+    const [nx, ny] = newPos.get(nid)!;
+    const dx = Math.round((nx - bOrig.x) * 10) / 10;
+    const dy = Math.round((ny - bOrig.y) * 10) / 10;
+    const nextItem: BoardItem = {
+      ...item,
+      x: Math.round((item.x + dx) * 10) / 10,
+      y: Math.round((item.y + dy) * 10) / 10,
+      updated_at: now,
+      data: { ...item.data },
+    };
+    if (item.kind === 'callout') {
+      const tp = item.data.target_pt as [number, number] | undefined;
+      const bp = item.data.box_pt as [number, number] | undefined;
+      if (tp) nextItem.data.target_pt = [tp[0] + dx, tp[1] + dy];
+      if (bp) nextItem.data.box_pt = [bp[0] + dx, bp[1] + dy];
+    }
+    updatedMap.set(nid, nextItem);
+    movedIds.add(nid);
+  }
+
+  for (const conn of connectors) {
+    if (conn.locked) continue;
+    const u = String(conn.data.start_item_id ?? '');
+    const v = String(conn.data.end_item_id ?? '');
+    const src = updatedMap.get(u);
+    const dst = updatedMap.get(v);
+    if (!src || !dst) continue;
+
+    const forward = (depth.get(v) ?? 0) >= (depth.get(u) ?? 0);
+    const sPort: CardinalPort = direction === 'lr' ? (forward ? 'right' : 'left') : (forward ? 'bottom' : 'top');
+    const ePort: CardinalPort = direction === 'lr' ? (forward ? 'left' : 'right') : (forward ? 'top' : 'bottom');
+    const sp = cardinalPortPoint(src, sPort);
+    const ep = cardinalPortPoint(dst, ePort);
+
+    updatedMap.set(conn.id, {
+      ...conn,
+      updated_at: now,
+      data: {
+        ...conn.data,
+        curved: true,
+        start_port: sPort,
+        end_port: ePort,
+        start_pt: [Math.round(sp.x * 10) / 10, Math.round(sp.y * 10) / 10],
+        end_pt: [Math.round(ep.x * 10) / 10, Math.round(ep.y * 10) / 10],
+      },
+    });
+    movedIds.add(conn.id);
+  }
+
+  const nextItems = doc.items.map((it) => updatedMap.get(it.id) ?? it);
+  return { items: nextItems, changed: movedIds.size > 0, movedIds };
 }

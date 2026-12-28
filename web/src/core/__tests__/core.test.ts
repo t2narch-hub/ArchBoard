@@ -8,6 +8,7 @@ import {
 } from '../../types/board';
 import { threeWayMerge } from '../merge';
 import {
+  arrangeMindmapLayout,
   computeResizeSnap,
   computeShapeFitToTextAtWidth,
   computeTextboxWrappedSize,
@@ -17,6 +18,7 @@ import {
   hitTestHyperlink,
   resolveConnectorEndpoints,
   resolveShapeFontSize,
+  selectionHasMindmapConnections,
   simplifyPoints,
   splitLineIntoLinkSegments,
   splitStrokeByEraser,
@@ -301,5 +303,89 @@ describe('ArchBoard Web geometry, TextBox wrap & search', () => {
     expect(resolved.endAnchored).toBe(true);
     expect(resolved.p1).toEqual({ x: 300, y: 140 });
     expect(resolved.p2).toEqual({ x: 530, y: 200 });
+  });
+
+  it('quick-arranges a messy mindmap hierarchy cleanly in both Left->Right and Top->Bottom layouts', () => {
+    const root = makeItem({ id: 'root', x: 100, y: 100, width: 180, height: 80 });
+    const c1 = makeItem({ id: 'c1', x: 520, y: 40, width: 160, height: 60 });
+    const c2 = makeItem({ id: 'c2', x: 310, y: 340, width: 200, height: 100 });
+    const e1 = makeItem({
+      id: 'e1',
+      kind: 'connector',
+      data: {
+        start_item_id: 'root',
+        start_port: 'right',
+        end_item_id: 'c1',
+        end_port: 'left',
+        start_pt: [280, 140],
+        end_pt: [520, 70],
+        curved: false,
+      },
+    });
+    const e2 = makeItem({
+      id: 'e2',
+      kind: 'connector',
+      data: {
+        start_item_id: 'root',
+        start_port: 'bottom',
+        end_item_id: 'c2',
+        end_port: 'top',
+        start_pt: [190, 180],
+        end_pt: [410, 340],
+        curved: false,
+      },
+    });
+    const doc = normalizeDocument({ name: 'Mindmap Arrange', items: [root, c1, c2, e1, e2] });
+
+    // Selecting all 3 nodes OR even just a single connector enables Quick Arrange Mindmap
+    expect(selectionHasMindmapConnections(doc, new Set(['root', 'c1', 'c2']))).toBe(true);
+    expect(selectionHasMindmapConnections(doc, new Set(['e1']))).toBe(true);
+    expect(selectionHasMindmapConnections(doc, new Set(['root']))).toBe(false);
+
+    // Horizontal (Left -> Right)
+    const lr = arrangeMindmapLayout(doc, new Set(['root', 'c1', 'c2', 'e1', 'e2']), 'lr');
+    expect(lr.changed).toBe(true);
+    const byIdLR = new Map(lr.items.map((i) => [i.id, i]));
+    const rLR = byIdLR.get('root')!;
+    const c1LR = byIdLR.get('c1')!;
+    const c2LR = byIdLR.get('c2')!;
+    const e1LR = byIdLR.get('e1')!;
+    const e2LR = byIdLR.get('e2')!;
+
+    // Children left-aligned in column 1 to the right of root
+    expect(c1LR.x).toBe(c2LR.x);
+    expect(c1LR.x).toBeGreaterThan(rLR.x + rLR.width);
+    // Vertical gap between c1 and c2 matches vGap=34
+    expect(Math.round(c2LR.y - (c1LR.y + c1LR.height))).toBe(34);
+    // Root vertically centered across children span
+    const childrenCenterY = (c1LR.y + (c2LR.y + c2LR.height)) * 0.5;
+    expect(Math.abs(rLR.y + rLR.height * 0.5 - childrenCenterY)).toBeLessThan(1.5);
+    // Connectors forced to curved right -> left
+    expect(e1LR.data.curved).toBe(true);
+    expect(e1LR.data.start_port).toBe('right');
+    expect(e1LR.data.end_port).toBe('left');
+    expect(e2LR.data.start_port).toBe('right');
+    expect(e2LR.data.end_port).toBe('left');
+
+    // Vertical (Top -> Bottom)
+    const tb = arrangeMindmapLayout(doc, new Set(['root', 'c1', 'c2', 'e1', 'e2']), 'tb');
+    expect(tb.changed).toBe(true);
+    const byIdTB = new Map(tb.items.map((i) => [i.id, i]));
+    const rTB = byIdTB.get('root')!;
+    const c1TB = byIdTB.get('c1')!;
+    const c2TB = byIdTB.get('c2')!;
+    const e1TB = byIdTB.get('e1')!;
+
+    // Children top-aligned in row 1 below root
+    expect(c1TB.y).toBe(c2TB.y);
+    expect(c1TB.y).toBeGreaterThan(rTB.y + rTB.height);
+    // Root horizontally centered across children span
+    const minX = Math.min(c1TB.x, c2TB.x);
+    const maxX = Math.max(c1TB.x + c1TB.width, c2TB.x + c2TB.width);
+    expect(Math.abs(rTB.x + rTB.width * 0.5 - (minX + maxX) * 0.5)).toBeLessThan(1.5);
+    // Connectors forced to curved bottom -> top
+    expect(e1TB.data.curved).toBe(true);
+    expect(e1TB.data.start_port).toBe('bottom');
+    expect(e1TB.data.end_port).toBe('top');
   });
 });
