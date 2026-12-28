@@ -63,7 +63,7 @@ class AppSettings:
     theme: str = "light"  # "light" or "dark"
     default_canvas_bg: str = "dot_grid"  # plain, dot_grid, square_grid, warm_paper, dark_blueprint
     auto_sync_enabled: bool = True
-    auto_sync_debounce_sec: int = 5
+    auto_sync_debounce_sec: int = 2
     auto_check_updates: bool = True
     default_drive_root_name: str = "ArchBoard"
     drive_scope_mode: str = "drive_file"  # "drive_file" (Advanced Protection compatible) or "drive_full"

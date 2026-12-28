@@ -412,19 +412,29 @@ export function App() {
       if (!tab || tab.source !== 'drive' || !tab.driveFolderId || !driveClient) return;
       if (syncingRef.current) return;
       syncingRef.current = true;
-      setSyncStatuses((prev) => ({ ...prev, [tid]: 'syncing' }));
+      if (!silent || tab.dirty) {
+        setSyncStatuses((prev) => ({ ...prev, [tid]: 'syncing' }));
+      }
 
       try {
-        const thumb = tid === activeTabIdRef.current ? canvasRef.current?.captureThumbnail() : tab.thumbnailDataUrl;
+        const thumb =
+          tab.dirty && tid === activeTabIdRef.current
+            ? canvasRef.current?.captureThumbnail()
+            : undefined;
         const result = await driveClient.syncBoardTwoWay({
           boardFolderId: tab.driveFolderId,
           localDoc: tab.doc,
           baseDoc: tab.baseDoc,
           existingFileId: tab.driveBoardFileId,
           lastKnownModifiedTime: tab.remoteModifiedTime,
-          userEmail: driveUser?.email,
+          localDirty: Boolean(tab.dirty),
           thumbnailDataUrl: thumb,
         });
+        if (result.unchanged) {
+          setSyncStatuses((prev) => ({ ...prev, [tid]: 'synced' }));
+          if (!silent) showToast('Already up to date');
+          return;
+        }
         const nextRec: StoredBoardRecord = {
           ...tab,
           doc: result.mergedDoc,
@@ -454,26 +464,26 @@ export function App() {
         syncingRef.current = false;
       }
     },
-    [driveClient, driveUser, persistRecord, showToast],
+    [driveClient, persistRecord, showToast],
   );
 
-  // Debounced auto-sync after local edits on a Drive board
+  // Debounced auto-sync after local edits on a Drive board (1.2s)
   const scheduleDriveSync = useCallback(
     (tabId: string) => {
       if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
       syncTimerRef.current = window.setTimeout(() => {
         void syncTabNow(tabId, true);
-      }, 3000);
+      }, 1200);
     },
     [syncTabNow],
   );
 
-  // Periodic background pull every 20s for active Drive board
+  // Lightweight background remote pull every 8s (1 tiny metadata call when unchanged)
   useEffect(() => {
     if (!activeBoard || activeBoard.source !== 'drive' || !driveClient) return;
     const interval = window.setInterval(() => {
       void syncTabNow(activeBoard.id, true);
-    }, 20_000);
+    }, 8_000);
     return () => window.clearInterval(interval);
   }, [activeBoard?.id, activeBoard?.source, driveClient, syncTabNow]);
 

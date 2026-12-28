@@ -90,17 +90,26 @@ class BoardTab(QWidget):
         base_layout.setContentsMargins(0, 0, 0, 0)
         base_layout.setSpacing(0)
 
-        # Soft-lock warning banner
+        # Soft-lock warning banner (only shown when a *different* Google account holds the lock)
         self.lock_banner = QFrame()
+        self.lock_banner.setObjectName("LockBanner")
         self.lock_banner.setStyleSheet(
-            "background-color: #FEF3C7; color: #92400E; border-bottom: 1px solid #F59E0B; padding: 6px 12px;"
+            "QFrame#LockBanner { background-color: #FEF3C7; border-bottom: 1px solid #F59E0B; }"
+            "QFrame#LockBanner QLabel { color: #92400E; font-size: 13px; font-weight: 500; background: transparent; border: none; }"
         )
         lb_lay = QHBoxLayout(self.lock_banner)
-        lb_lay.setContentsMargins(10, 4, 10, 4)
+        lb_lay.setContentsMargins(14, 6, 10, 6)
+        lb_lay.setSpacing(8)
         self.lock_lbl = QLabel()
         lb_lay.addWidget(self.lock_lbl, 1)
         btn_dismiss_lock = QPushButton("×")
         btn_dismiss_lock.setFixedSize(26, 26)
+        btn_dismiss_lock.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_dismiss_lock.setStyleSheet(
+            "QPushButton { background: transparent; color: #92400E; border: none; border-radius: 13px; "
+            "padding: 0px; font-size: 17px; font-weight: 700; }"
+            "QPushButton:hover { background: rgba(146, 64, 14, 0.14); }"
+        )
         btn_dismiss_lock.clicked.connect(self.lock_banner.hide)
         lb_lay.addWidget(btn_dismiss_lock)
         self.lock_banner.hide()

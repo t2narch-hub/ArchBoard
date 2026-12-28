@@ -112,7 +112,8 @@ def test_sync_push_and_conflict_smart_merge(qapp, tmp_path: Path):
     assert digest in fake.uploaded_assets
     assert fake.remote_doc.get_item("img_local") is not None
 
-    # 2. Simulate concurrent remote edit from another PC while local adds a sticky note
+    # 2. Disjoint concurrent remote edit (Web/other PC adds note_remote while local adds note_local)
+    #    -> seamlessly auto-merges without interrupting the user with a conflict dialog!
     fake.remote_doc.upsert_item(BoardItem(id="note_remote", kind="sticky", data={"text": "From Office PC"}))
     fake.remote_mod_time = "2026-12-18T11:22:33Z"
 
@@ -120,12 +121,89 @@ def test_sync_push_and_conflict_smart_merge(qapp, tmp_path: Path):
     sync.sync_now()
     _drain_events(sync)
 
+    assert len(conflicts) == 0
+    assert len(replaced) == 1
+    assert replaced[0].get_item("note_local") is not None
+    assert replaced[0].get_item("note_remote") is not None
+    assert fake.remote_doc.get_item("note_local") is not None
+    assert fake.remote_doc.get_item("note_remote") is not None
+
+    # 3. True same-item conflict (both sides edit note_local differently) -> emits conflict_detected
+    doc = replaced[0].deep_copy()
+    remote_item = fake.remote_doc.get_item("note_local")
+    assert remote_item is not None
+    remote_item.data["text"] = "Edited on Web"
+    fake.remote_mod_time = "2026-12-18T12:00:00Z"
+
+    local_item = doc.get_item("note_local")
+    assert local_item is not None
+    local_item.data["text"] = "Edited on Desktop"
+    sync.sync_now()
+    _drain_events(sync)
+
     assert len(conflicts) == 1
     l_doc, r_doc, b_doc, _fid, r_mod = conflicts[0]
 
-    # 3. Resolve with Smart Merge -> both notes preserved + backup created in conflicts/
+    # 4. Resolve with Smart Merge -> both notes preserved + backup created in conflicts/
     merged = sync.resolve_smart_merge(l_doc, r_doc, b_doc, r_mod)
     _drain_events(sync)
     assert merged.get_item("note_local") is not None
     assert merged.get_item("note_remote") is not None
     assert len(list((board_dir / "conflicts").glob("*.json"))) >= 2
+    sync.shutdown()
+
+
+def test_soft_lock_ignores_same_user_devices_and_auto_pull_updates_idle_desktop(qapp, tmp_path: Path):
+    import time
+
+    board_dir, doc = create_board_package(tmp_path, "Web Sync Board")
+    fake = FakeDriveClient()
+    fake.remote_doc = doc.deep_copy()
+    save_base_snapshot(board_dir, doc)
+
+    locks_seen: list[dict] = []
+    pulled_docs: list[BoardDocument] = []
+    sync = BoardSyncController(
+        board_dir=board_dir,
+        doc_provider=lambda: doc,
+        drive_client=fake,  # type: ignore[arg-type]
+        drive_folder_id="drive_folder_web",
+        debounce_seconds=1,
+        auto_sync=True,
+    )
+    sync.last_modified_time = fake.remote_mod_time
+    sync.lock_warning.connect(lambda info: locks_seen.append(info))
+    sync.document_replaced.connect(lambda d: pulled_docs.append(d))
+
+    # 1. Same user on ArchBoard Web must NOT show a lock banner
+    fake.lock_info = {"user_email": "architect@example.com", "machine_name": "ArchBoard Web"}
+    sync.check_soft_lock_async()
+    for _ in range(50):
+        QCoreApplication.processEvents()
+        time.sleep(0.01)
+    assert len(locks_seen) == 0
+
+    # 2. A DIFFERENT Google account DOES trigger lock_warning
+    fake.lock_info = {"user_email": "teammate@example.com", "machine_name": "Teammate-PC"}
+    sync.check_soft_lock_async()
+    for _ in range(80):
+        QCoreApplication.processEvents()
+        if locks_seen:
+            break
+        time.sleep(0.01)
+    assert len(locks_seen) == 1
+    assert locks_seen[0]["user_email"] == "teammate@example.com"
+
+    # 3. Background auto-pull fetches new Web item silently while Desktop is idle
+    fake.remote_doc.upsert_item(BoardItem(id="from_web_1", kind="text", data={"text": "Pasted on Web"}))
+    fake.remote_mod_time = "2026-12-18T13:45:00Z"
+    sync.poll_remote_async()
+    for _ in range(100):
+        QCoreApplication.processEvents()
+        if pulled_docs:
+            break
+        time.sleep(0.01)
+    assert len(pulled_docs) == 1
+    assert pulled_docs[0].get_item("from_web_1") is not None
+    sync.shutdown()
+

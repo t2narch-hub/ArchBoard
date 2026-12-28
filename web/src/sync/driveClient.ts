@@ -5,7 +5,6 @@ import {
   DriveEntry,
   GoogleUserInfo,
   LOCK_FILE_NAME,
-  LOCK_TTL_MINUTES,
   THUMBNAIL_NAME,
   cloneDocument,
   createEmptyDocument,
@@ -29,6 +28,9 @@ export class DriveAuthExpiredError extends Error {
 
 export class WebDriveClient {
   private accessToken: string;
+  private assetsFolderCache = new Map<string, string>();
+  private remoteAssetHashesCache = new Map<string, Set<string>>();
+  private cleanedWebLockFolders = new Set<string>();
 
   constructor(accessToken: string) {
     this.accessToken = accessToken;
@@ -254,15 +256,38 @@ export class WebDriveClient {
     return { id: data.id, modifiedTime: data.modifiedTime || '' };
   }
 
+  async getRemoteBoardMeta(
+    boardFolderId: string,
+    existingFileId?: string | null,
+  ): Promise<{ fileId: string | null; modifiedTime: string | null }> {
+    if (existingFileId) {
+      try {
+        const resp = await this.apiFetch(
+          `${DRIVE_API}/files/${encodeURIComponent(existingFileId)}?fields=id,modifiedTime,trashed&supportsAllDrives=true`,
+        );
+        const data = await resp.json();
+        if (data?.id && !data.trashed) {
+          return { fileId: data.id, modifiedTime: data.modifiedTime || '' };
+        }
+      } catch (err) {
+        if (err instanceof DriveAuthExpiredError) throw err;
+      }
+    }
+    const info = await this.findChildFile(boardFolderId, BOARD_JSON_NAME);
+    if (!info) return { fileId: null, modifiedTime: null };
+    return { fileId: info.id, modifiedTime: info.modifiedTime || '' };
+  }
+
   async getRemoteBoardJson(
     boardFolderId: string,
+    knownFileId?: string | null,
   ): Promise<{ doc: BoardDocument | null; fileId: string | null; modifiedTime: string | null }> {
-    const info = await this.findChildFile(boardFolderId, BOARD_JSON_NAME);
-    if (!info) return { doc: null, fileId: null, modifiedTime: null };
-    const blob = await this.downloadBlob(info.id);
+    const meta = await this.getRemoteBoardMeta(boardFolderId, knownFileId);
+    if (!meta.fileId) return { doc: null, fileId: null, modifiedTime: null };
+    const blob = await this.downloadBlob(meta.fileId);
     const text = await blob.text();
     const doc = normalizeDocument(JSON.parse(text));
-    return { doc, fileId: info.id, modifiedTime: info.modifiedTime || '' };
+    return { doc, fileId: meta.fileId, modifiedTime: meta.modifiedTime || '' };
   }
 
   async uploadBoardJson(
@@ -275,7 +300,7 @@ export class WebDriveClient {
       const existing = await this.findChildFile(boardFolderId, BOARD_JSON_NAME);
       if (existing) fid = existing.id;
     }
-    const payload = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
+    const payload = new Blob([JSON.stringify(doc)], { type: 'application/json' });
     const res = await this.uploadMultipartFile(BOARD_JSON_NAME, boardFolderId, payload, 'application/json', fid);
     return { fileId: res.id, modifiedTime: res.modifiedTime };
   }
@@ -308,36 +333,37 @@ export class WebDriveClient {
     }
   }
 
-  async writeSoftLock(boardFolderId: string, userEmail: string): Promise<void> {
+  /** Clean up any leftover `lock.json` created by earlier ArchBoard Web builds so Desktop never shows a stale banner. */
+  async cleanupLegacyWebLock(boardFolderId: string): Promise<void> {
+    if (this.cleanedWebLockFolders.has(boardFolderId)) return;
+    this.cleanedWebLockFolders.add(boardFolderId);
     try {
-      const now = new Date();
-      const exp = new Date(now.getTime() + LOCK_TTL_MINUTES * 60_000);
-      const payload = new Blob(
-        [
-          JSON.stringify(
-            {
-              user_email: userEmail,
-              machine_name: 'ArchBoard Web',
-              updated_at: now.toISOString(),
-              expires_at: exp.toISOString(),
-            },
-            null,
-            2,
-          ),
-        ],
-        { type: 'application/json' },
-      );
-      const existing = await this.findChildFile(boardFolderId, LOCK_FILE_NAME);
-      await this.uploadMultipartFile(LOCK_FILE_NAME, boardFolderId, payload, 'application/json', existing?.id);
+      const info = await this.findChildFile(boardFolderId, LOCK_FILE_NAME);
+      if (!info) return;
+      const blob = await this.downloadBlob(info.id);
+      const data = JSON.parse(await blob.text());
+      if (data?.machine_name === 'ArchBoard Web') {
+        await this.apiFetch(`${DRIVE_API}/files/${encodeURIComponent(info.id)}?supportsAllDrives=true`, {
+          method: 'DELETE',
+        });
+      }
     } catch {
       // non-fatal
     }
   }
 
+  private async getAssetsFolderId(boardFolderId: string): Promise<string> {
+    const cached = this.assetsFolderCache.get(boardFolderId);
+    if (cached) return cached;
+    const id = await this.ensureChildFolder(boardFolderId, 'assets');
+    this.assetsFolderCache.set(boardFolderId, id);
+    return id;
+  }
+
   private async listRemoteAssets(
     boardFolderId: string,
   ): Promise<{ assetsFolderId: string; byHash: Map<string, { id: string; name: string }> }> {
-    const assetsFolderId = await this.ensureChildFolder(boardFolderId, 'assets');
+    const assetsFolderId = await this.getAssetsFolderId(boardFolderId);
     const params = new URLSearchParams({
       q: `'${assetsFolderId}' in parents and trashed = false`,
       fields: 'files(id,name)',
@@ -348,44 +374,67 @@ export class WebDriveClient {
     const resp = await this.apiFetch(`${DRIVE_API}/files?${params.toString()}`);
     const data = await resp.json();
     const byHash = new Map<string, { id: string; name: string }>();
+    const knownSet = this.remoteAssetHashesCache.get(boardFolderId) ?? new Set<string>();
     for (const f of data.files || []) {
       const name = String(f.name || '');
       const dot = name.lastIndexOf('.');
       const stem = dot > 0 ? name.slice(0, dot) : name;
       byHash.set(stem, { id: f.id, name });
+      knownSet.add(stem);
     }
+    this.remoteAssetHashesCache.set(boardFolderId, knownSet);
     return { assetsFolderId, byHash };
   }
 
   async syncImageAssetsDown(boardFolderId: string, neededHashes: Set<string>): Promise<number> {
     if (!neededHashes.size) return 0;
-    const { byHash } = await this.listRemoteAssets(boardFolderId);
-    let count = 0;
+    const missingLocal: string[] = [];
     for (const hash of neededHashes) {
       const existing = await getAsset(hash);
-      if (existing) continue;
-      const remote = byHash.get(hash);
-      if (!remote) continue;
-      const blob = await this.downloadBlob(remote.id);
-      const ext = extFromMime(blob.type, remote.name);
-      await putAsset({ hash, ext, mimeType: blob.type || 'image/png', blob });
-      count++;
+      if (!existing) missingLocal.push(hash);
     }
+    if (!missingLocal.length) return 0;
+
+    const { byHash } = await this.listRemoteAssets(boardFolderId);
+    let count = 0;
+    await Promise.all(
+      missingLocal.map(async (hash) => {
+        const remote = byHash.get(hash);
+        if (!remote) return;
+        const blob = await this.downloadBlob(remote.id);
+        const ext = extFromMime(blob.type, remote.name);
+        await putAsset({ hash, ext, mimeType: blob.type || 'image/png', blob });
+        count++;
+      }),
+    );
     return count;
   }
 
   async syncImageAssetsUp(boardFolderId: string, neededHashes: Set<string>): Promise<number> {
     if (!neededHashes.size) return 0;
+    const knownRemote = this.remoteAssetHashesCache.get(boardFolderId);
+    const candidates = knownRemote
+      ? Array.from(neededHashes).filter((h) => !knownRemote.has(h))
+      : Array.from(neededHashes);
+    if (!candidates.length) return 0;
+
     const { assetsFolderId, byHash } = await this.listRemoteAssets(boardFolderId);
+    const toUpload = candidates.filter((h) => !byHash.has(h));
+    if (!toUpload.length) return 0;
+
     let count = 0;
-    for (const hash of neededHashes) {
-      if (byHash.has(hash)) continue;
-      const local = await getAsset(hash);
-      if (!local) continue;
-      const filename = `${hash}${local.ext}`;
-      await this.uploadMultipartFile(filename, assetsFolderId, local.blob, local.mimeType || 'image/png');
-      count++;
-    }
+    const remoteSet = this.remoteAssetHashesCache.get(boardFolderId) ?? new Set<string>();
+    await Promise.all(
+      toUpload.map(async (hash) => {
+        const local = await getAsset(hash);
+        if (!local) return;
+        const filename = `${hash}${local.ext}`;
+        await this.uploadMultipartFile(filename, assetsFolderId, local.blob, local.mimeType || 'image/png');
+        remoteSet.add(hash);
+        count++;
+      }),
+    );
+    this.remoteAssetHashesCache.set(boardFolderId, remoteSet);
     return count;
   }
 
@@ -393,6 +442,7 @@ export class WebDriveClient {
     boardFolderId: string,
     fallbackName = 'Drive Board',
   ): Promise<{ doc: BoardDocument; fileId: string | null; modifiedTime: string; thumbnailDataUrl?: string }> {
+    void this.cleanupLegacyWebLock(boardFolderId);
     const remote = await this.getRemoteBoardJson(boardFolderId);
     const doc = remote.doc ?? createEmptyDocument(fallbackName);
     // Download only image assets in Phase 1 (pdf_page metadata is preserved safely!)
@@ -415,6 +465,7 @@ export class WebDriveClient {
     baseDoc?: BoardDocument | null;
     existingFileId?: string | null;
     lastKnownModifiedTime?: string | null;
+    localDirty?: boolean;
     userEmail?: string;
     thumbnailDataUrl?: string;
   }): Promise<{
@@ -423,33 +474,76 @@ export class WebDriveClient {
     fileId: string;
     modifiedTime: string;
     pulledChanges: boolean;
+    unchanged: boolean;
   }> {
-    const remote = await this.getRemoteBoardJson(params.boardFolderId);
+    void this.cleanupLegacyWebLock(params.boardFolderId);
+
+    const localDirty = params.localDirty ?? true;
+    const meta = await this.getRemoteBoardMeta(params.boardFolderId, params.existingFileId);
+    const remoteChanged = Boolean(
+      meta.fileId && (!params.lastKnownModifiedTime || meta.modifiedTime !== params.lastKnownModifiedTime),
+    );
+
+    // Fast path 1: Neither local nor remote changed -> 1 single metadata call (~100ms)
+    if (!localDirty && !remoteChanged && meta.fileId) {
+      return {
+        mergedDoc: params.localDoc,
+        baseDoc: params.baseDoc ?? params.localDoc,
+        fileId: meta.fileId,
+        modifiedTime: meta.modifiedTime || params.lastKnownModifiedTime || '',
+        pulledChanges: false,
+        unchanged: true,
+      };
+    }
+
     let finalDoc = cloneDocument(params.localDoc);
     let pulledChanges = false;
+    let needsUpload = localDirty || !meta.fileId;
 
-    if (remote.doc) {
-      const mergeRes = threeWayMerge(params.baseDoc ?? null, params.localDoc, remote.doc);
-      finalDoc = mergeRes.mergedDoc;
-      pulledChanges = mergeRes.addedFromRemote > 0 || mergeRes.updatedFromRemote > 0;
+    if (remoteChanged && meta.fileId) {
+      const blob = await this.downloadBlob(meta.fileId);
+      const remoteDoc = normalizeDocument(JSON.parse(await blob.text()));
+      if (!localDirty) {
+        // Pure remote pull: no local edits -> adopt remote directly without re-uploading!
+        finalDoc = remoteDoc;
+        pulledChanges = true;
+        needsUpload = false;
+      } else {
+        const mergeRes = threeWayMerge(params.baseDoc ?? null, params.localDoc, remoteDoc);
+        finalDoc = mergeRes.mergedDoc;
+        pulledChanges = mergeRes.addedFromRemote > 0 || mergeRes.updatedFromRemote > 0;
+        needsUpload = true;
+      }
     }
 
     const imgHashes = referencedAssetHashes(finalDoc, ['image']);
     if (imgHashes.size > 0) {
-      await this.syncImageAssetsDown(params.boardFolderId, imgHashes);
-      await this.syncImageAssetsUp(params.boardFolderId, imgHashes);
+      if (pulledChanges) {
+        await this.syncImageAssetsDown(params.boardFolderId, imgHashes);
+      }
+      if (needsUpload) {
+        await this.syncImageAssetsUp(params.boardFolderId, imgHashes);
+      }
+    }
+
+    if (!needsUpload && meta.fileId) {
+      return {
+        mergedDoc: finalDoc,
+        baseDoc: cloneDocument(finalDoc),
+        fileId: meta.fileId,
+        modifiedTime: meta.modifiedTime || '',
+        pulledChanges,
+        unchanged: false,
+      };
     }
 
     const uploaded = await this.uploadBoardJson(
       params.boardFolderId,
       finalDoc,
-      remote.fileId || params.existingFileId,
+      meta.fileId || params.existingFileId,
     );
     if (params.thumbnailDataUrl) {
       void this.uploadThumbnailDataUrl(params.boardFolderId, params.thumbnailDataUrl);
-    }
-    if (params.userEmail) {
-      void this.writeSoftLock(params.boardFolderId, params.userEmail);
     }
 
     return {
@@ -458,6 +552,7 @@ export class WebDriveClient {
       fileId: uploaded.fileId,
       modifiedTime: uploaded.modifiedTime,
       pulledChanges,
+      unchanged: false,
     };
   }
 }
