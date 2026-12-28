@@ -767,7 +767,7 @@ textarea {
 
 .color-pill-btn {
   height: 34px;
-  padding: 0 10px;
+  padding: 0 11px;
   border-radius: 17px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-tonal);
@@ -776,6 +776,8 @@ textarea {
   gap: 6px;
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   position: relative;
 }
