@@ -6,7 +6,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Settings,
   Trash2,
 } from 'lucide-react';
 import { DriveEntry, GoogleUserInfo, StoredBoardRecord } from '../types/board';
@@ -24,7 +23,6 @@ interface HomeViewProps {
   onDeleteDriveBoard: (entry: DriveEntry) => void;
   onRefreshDrive: () => void;
   onConnectDrive: () => void;
-  onOpenSettings: () => void;
 }
 
 function formatDateShort(iso?: string): string {
@@ -50,7 +48,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onDeleteDriveBoard,
   onRefreshDrive,
   onConnectDrive,
-  onOpenSettings,
 }) => {
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
@@ -124,10 +121,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 <button id="btn-home-connect-drive" className="pill-btn primary" onClick={onConnectDrive}>
                   <Cloud size={15} />
                   <span>Connect Google Drive</span>
-                </button>
-                <button className="pill-btn" onClick={onOpenSettings}>
-                  <Settings size={15} />
-                  <span>OAuth Setup</span>
                 </button>
               </div>
             </div>

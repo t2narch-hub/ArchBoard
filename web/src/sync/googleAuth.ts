@@ -4,8 +4,9 @@ const SS_TOKEN_EXP_KEY = 'archboard_web_access_token_exp';
 
 export const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 
-// Optional default Web OAuth Client ID (set after creating a Web OAuth Client in the same GCP project as Desktop ArchBoard)
-export const DEFAULT_WEB_CLIENT_ID = '';
+// Public Google Web OAuth Client ID (same GCP project as ArchBoard Desktop -> shares drive.file boards)
+export const DEFAULT_WEB_CLIENT_ID =
+  '87741038366-j17vaturhol10glksdk97lj8ib7i75fr.apps.googleusercontent.com';
 
 interface TokenResponse {
   access_token?: string;

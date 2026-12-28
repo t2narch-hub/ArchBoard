@@ -192,29 +192,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </div>
 
-        {/* Google Drive Web OAuth Setup */}
+        {/* Google Drive Sync */}
         <div className="form-group">
-          <label className="form-label">Google Drive Web OAuth Client ID (Same GCP Project as Desktop)</label>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <input
-              className="form-input"
-              value={draftCid}
-              onChange={(e) => setDraftCid(e.target.value)}
-              placeholder="1234567890-xxxx.apps.googleusercontent.com"
-            />
-            <button
-              type="button"
-              className="pill-btn primary"
-              onClick={() => onSaveClientId(draftCid)}
-            >
-              Save
-            </button>
-          </div>
-
-          <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <label className="form-label">Google Drive Sync (My Drive / ArchBoard)</label>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
             {driveUser ? (
               <>
-                <span style={{ fontSize: 12.5, color: 'var(--success)', fontWeight: 600 }}>
+                <span style={{ fontSize: 13, color: 'var(--success)', fontWeight: 600 }}>
                   Connected as {driveUser.email}
                 </span>
                 <button type="button" className="pill-btn" onClick={onDisconnectDrive}>
@@ -226,7 +210,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="button"
                 className="pill-btn primary"
                 onClick={() => {
-                  onSaveClientId(draftCid);
+                  if (draftCid.trim() !== clientId.trim()) onSaveClientId(draftCid);
                   onConnectDrive();
                 }}
               >
@@ -235,18 +219,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </div>
 
-          <div className="guide-box">
-            <strong>1-Minute Setup to Share Boards with ArchBoard Desktop:</strong>
-            <ol>
-              <li>
-                Open your existing <strong>ArchBoard Google Cloud Project</strong> → <em>APIs &amp; Services → Credentials</em>.
-              </li>
-              <li>
-                Click <strong>+ Create Credentials → OAuth client ID → Web application</strong>.
-              </li>
-              <li>
-                Under <strong>Authorized JavaScript origins</strong>, add:{' '}
-                <code>{currentOrigin}</code>{' '}
+          <details className="guide-box" style={{ marginTop: 12 }}>
+            <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--text-primary)' }}>
+              Advanced: Custom Web OAuth Client ID
+            </summary>
+            <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+              <input
+                className="form-input"
+                value={draftCid}
+                onChange={(e) => setDraftCid(e.target.value)}
+                placeholder="1234567890-xxxx.apps.googleusercontent.com"
+              />
+              <button type="button" className="pill-btn primary" onClick={() => onSaveClientId(draftCid)}>
+                Save
+              </button>
+            </div>
+            <p style={{ marginTop: 8 }}>
+              Authorized JavaScript origin:{' '}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap' }}>
+                <code>{currentOrigin}</code>
                 <button
                   type="button"
                   onClick={copyOrigin}
@@ -264,13 +255,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {copiedOrigin ? <Check size={12} /> : <Copy size={12} />}
                   {copiedOrigin ? 'Copied' : 'Copy'}
                 </button>
-              </li>
-              <li>
-                Paste the generated <strong>Client ID</strong> above and click <strong>Connect Google Drive</strong>.
-                Because it is in the same project, <code>drive.file</code> syncs all your Desktop boards seamlessly!
-              </li>
-            </ol>
-          </div>
+              </span>
+            </p>
+          </details>
         </div>
 
         {/* Export / Import */}

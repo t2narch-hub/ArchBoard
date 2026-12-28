@@ -1033,7 +1033,6 @@ export function App() {
               onDeleteDriveBoard={(e) => void handleDeleteDriveBoard(e)}
               onRefreshDrive={() => void refreshDriveBoards()}
               onConnectDrive={() => void handleConnectDrive()}
-              onOpenSettings={() => setSettingsOpen(true)}
             />
           ) : (
             <>
