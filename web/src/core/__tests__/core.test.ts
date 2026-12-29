@@ -389,3 +389,44 @@ describe('ArchBoard Web geometry, TextBox wrap & search', () => {
     expect(e1TB.data.end_port).toBe('top');
   });
 });
+
+describe('ArchBoard Web Google Drive session persistence', () => {
+  it('persists access token in localStorage across tabs, migrates legacy sessionStorage, and tracks login_hint', async () => {
+    const lsMap = new Map<string, string>();
+    const ssMap = new Map<string, string>();
+    const makeStore = (m: Map<string, string>) => ({
+      getItem: (k: string) => (m.has(k) ? m.get(k)! : null),
+      setItem: (k: string, v: string) => void m.set(k, v),
+      removeItem: (k: string) => void m.delete(k),
+      clear: () => void m.clear(),
+    });
+    Object.defineProperty(globalThis, 'localStorage', { value: makeStore(lsMap), configurable: true });
+    Object.defineProperty(globalThis, 'sessionStorage', { value: makeStore(ssMap), configurable: true });
+
+    const auth = await import('../../sync/googleAuth');
+    const t0 = 1_700_000_000_000;
+
+    // 1) Legacy sessionStorage token migrates seamlessly to localStorage
+    ssMap.set(auth.LS_TOKEN_KEY, 'legacy_tok');
+    ssMap.set(auth.LS_TOKEN_EXP_KEY, String(t0 + 1800_000));
+    const migrated = auth.getCachedAccessTokenInfo(t0);
+    expect(migrated?.token).toBe('legacy_tok');
+    expect(lsMap.get(auth.LS_TOKEN_KEY)).toBe('legacy_tok');
+    expect(ssMap.has(auth.LS_TOKEN_KEY)).toBe(false);
+
+    // 2) Saving fresh token persists in localStorage and respects 60s expiry buffer
+    const exp = auth.saveCachedAccessToken('fresh_tok', 3600, t0);
+    expect(exp).toBe(t0 + 3600_000);
+    expect(auth.getCachedAccessToken(t0 + 3500_000)).toBe('fresh_tok');
+    expect(auth.getCachedAccessToken(t0 + 3550_000)).toBeNull(); // within 60s buffer -> treated as expired
+
+    // 3) login_hint email persists independently of token expiry until explicit Sign Out
+    auth.saveDriveEmail('arch@example.com');
+    auth.clearCachedAccessToken();
+    expect(auth.getCachedAccessToken(t0)).toBeNull();
+    expect(auth.getSavedDriveEmail()).toBe('arch@example.com');
+
+    auth.clearSavedDriveEmail();
+    expect(auth.getSavedDriveEmail()).toBeNull();
+  });
+});

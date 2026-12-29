@@ -35,12 +35,19 @@ import {
   saveStoredBoard,
 } from './core/storage';
 import {
+  LS_TOKEN_KEY,
+  TOKEN_PROACTIVE_REFRESH_LEAD_MS,
   clearCachedAccessToken,
+  clearSavedDriveEmail,
   getCachedAccessToken,
+  getCachedAccessTokenInfo,
   getSavedClientId,
+  getSavedDriveEmail,
   requestDriveAccessToken,
   revokeDriveAccessToken,
   saveClientId,
+  saveDriveEmail,
+  trySilentDriveRefresh,
 } from './sync/googleAuth';
 import { DriveAuthExpiredError, WebDriveClient } from './sync/driveClient';
 import { InfiniteCanvas, InfiniteCanvasHandle } from './canvas/InfiniteCanvas';
@@ -260,6 +267,8 @@ export function App() {
   const [clientId, setClientId] = useState<string>(() => getSavedClientId());
   const [driveClient, setDriveClient] = useState<WebDriveClient | null>(null);
   const [driveUser, setDriveUser] = useState<GoogleUserInfo | null>(null);
+  const [savedDriveEmail, setSavedDriveEmail] = useState<string | null>(() => getSavedDriveEmail());
+  const [tokenExpiresAt, setTokenExpiresAt] = useState<number | null>(null);
   const [driveRootId, setDriveRootId] = useState<string | null>(null);
   const [driveBoards, setDriveBoards] = useState<DriveEntry[]>([]);
   const [driveLoading, setDriveLoading] = useState(false);
@@ -338,10 +347,27 @@ export function App() {
         }
       } catch (err) {
         if (err instanceof DriveAuthExpiredError) {
+          const cid = clientId.trim() || getSavedClientId();
+          const renewed = await trySilentDriveRefresh(cid, driveUser?.email || getSavedDriveEmail());
+          if (renewed) {
+            const freshCli = new WebDriveClient(renewed.token);
+            setDriveClient(freshCli);
+            setTokenExpiresAt(renewed.expiresAt);
+            try {
+              const root = await freshCli.ensureDefaultRootFolder('ArchBoard');
+              setDriveRootId(root.fileId);
+              const entries = await freshCli.listFolder(root.fileId);
+              setDriveBoards(entries);
+              return;
+            } catch {
+              // Fall through to expired state below
+            }
+          }
           clearCachedAccessToken();
           setDriveClient(null);
           setDriveUser(null);
-          showToast('Google Drive session expired — please reconnect.');
+          setTokenExpiresAt(null);
+          showToast('Google Drive session expired — click Connect Drive to reconnect.');
         } else {
           showToast(err instanceof Error ? err.message : 'Failed to list Google Drive boards');
         }
@@ -349,51 +375,175 @@ export function App() {
         setDriveLoading(false);
       }
     },
-    [driveClient, driveRootId, showToast],
+    [clientId, driveClient, driveRootId, driveUser, showToast],
   );
 
-  // Auto-restore cached session token if still valid
+  const renewDriveClientSilently = useCallback(async (): Promise<WebDriveClient | null> => {
+    const cid = clientId.trim() || getSavedClientId();
+    const hint = driveUser?.email || getSavedDriveEmail();
+    if (!cid || !hint) return null;
+    const renewed = await trySilentDriveRefresh(cid, hint);
+    if (!renewed) return null;
+    const freshCli = new WebDriveClient(renewed.token);
+    setDriveClient(freshCli);
+    setTokenExpiresAt(renewed.expiresAt);
+    if (!driveUser) {
+      try {
+        const user = await freshCli.getUserInfo();
+        setDriveUser(user);
+        saveDriveEmail(user.email);
+        setSavedDriveEmail(user.email);
+        void refreshDriveBoards(freshCli);
+      } catch {
+        // Keep fresh client; user info will resolve on next call
+      }
+    }
+    return freshCli;
+  }, [clientId, driveUser, refreshDriveBoards]);
+
+  // Auto-restore cached localStorage token (persists across closed/new tabs for ~1h)
+  // or attempt a 1-time silent refresh if a previous Google account email is remembered
   useEffect(() => {
-    const token = getCachedAccessToken();
-    if (!token) return;
-    const cli = new WebDriveClient(token);
-    void cli
-      .getUserInfo()
-      .then((user) => {
+    let cancelled = false;
+    const restoreSession = async () => {
+      const info = getCachedAccessTokenInfo();
+      if (info) {
+        const cli = new WebDriveClient(info.token);
+        try {
+          const user = await cli.getUserInfo();
+          if (cancelled) return;
+          setDriveClient(cli);
+          setDriveUser(user);
+          setTokenExpiresAt(info.expiresAt);
+          saveDriveEmail(user.email);
+          setSavedDriveEmail(user.email);
+          void refreshDriveBoards(cli);
+          return;
+        } catch {
+          clearCachedAccessToken();
+        }
+      }
+
+      // No valid cached token — if user previously signed in, try silent background renewal once
+      const hint = getSavedDriveEmail();
+      const cid = getSavedClientId();
+      if (!hint || !cid) return;
+      const renewed = await trySilentDriveRefresh(cid, hint);
+      if (!renewed || cancelled) return;
+      const cli = new WebDriveClient(renewed.token);
+      try {
+        const user = await cli.getUserInfo();
+        if (cancelled) return;
         setDriveClient(cli);
         setDriveUser(user);
+        setTokenExpiresAt(renewed.expiresAt);
+        saveDriveEmail(user.email);
+        setSavedDriveEmail(user.email);
         void refreshDriveBoards(cli);
-      })
-      .catch(() => {
+      } catch {
         clearCachedAccessToken();
-      });
+      }
+    };
+    void restoreSession();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  const handleConnectDrive = useCallback(async () => {
-    const cid = clientId.trim() || getSavedClientId();
-    if (!cid) {
-      setSettingsOpen(true);
-      showToast('Paste your Google Web OAuth Client ID in Settings first');
-      return;
-    }
-    try {
-      const token = await requestDriveAccessToken(cid, { prompt: 'select_account' });
-      const cli = new WebDriveClient(token);
-      const user = await cli.getUserInfo();
+  // Proactive background auto-renewal ~5 minutes before token expiry while tab stays open
+  // and immediately on tab focus if the laptop woke up close to expiry
+  useEffect(() => {
+    if (!driveClient || !tokenExpiresAt) return;
+    const delayMs = Math.max(15_000, tokenExpiresAt - Date.now() - TOKEN_PROACTIVE_REFRESH_LEAD_MS);
+    const timer = window.setTimeout(() => {
+      void renewDriveClientSilently();
+    }, delayMs);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (tokenExpiresAt - Date.now() <= TOKEN_PROACTIVE_REFRESH_LEAD_MS + 60_000) {
+        void renewDriveClientSilently();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [driveClient, tokenExpiresAt, renewDriveClientSilently]);
+
+  // Keep Google Drive auth synchronized across multiple open ArchBoard Web tabs
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== LS_TOKEN_KEY) return;
+      const info = getCachedAccessTokenInfo();
+      if (!info) {
+        setDriveClient(null);
+        setDriveUser(null);
+        setTokenExpiresAt(null);
+        setSavedDriveEmail(getSavedDriveEmail());
+        return;
+      }
+      const cli = new WebDriveClient(info.token);
       setDriveClient(cli);
-      setDriveUser(user);
-      showToast(`Connected Google Drive (${user.email})`);
-      await refreshDriveBoards(cli);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Google Drive sign-in failed');
-    }
-  }, [clientId, refreshDriveBoards, showToast]);
+      setTokenExpiresAt(info.expiresAt);
+      void cli
+        .getUserInfo()
+        .then((user) => {
+          setDriveUser(user);
+          saveDriveEmail(user.email);
+          setSavedDriveEmail(user.email);
+          void refreshDriveBoards(cli);
+        })
+        .catch(() => {
+          // Ignore transient cross-tab errors
+        });
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [refreshDriveBoards]);
+
+  const handleConnectDrive = useCallback(
+    async (forceAccountPicker = false) => {
+      const cid = clientId.trim() || getSavedClientId();
+      if (!cid) {
+        setSettingsOpen(true);
+        showToast('Paste your Google Web OAuth Client ID in Settings first');
+        return;
+      }
+      try {
+        const rememberedEmail = forceAccountPicker ? null : getSavedDriveEmail();
+        const { token, expiresAt } = await requestDriveAccessToken(cid, {
+          prompt: rememberedEmail ? '' : 'select_account',
+          loginHint: rememberedEmail || undefined,
+        });
+        const cli = new WebDriveClient(token);
+        const user = await cli.getUserInfo();
+        saveDriveEmail(user.email);
+        setSavedDriveEmail(user.email);
+        setTokenExpiresAt(expiresAt);
+        setDriveClient(cli);
+        setDriveUser(user);
+        showToast(`Connected Google Drive (${user.email})`);
+        await refreshDriveBoards(cli);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Google Drive sign-in failed');
+      }
+    },
+    [clientId, refreshDriveBoards, showToast],
+  );
 
   const handleDisconnectDrive = useCallback(() => {
     const token = getCachedAccessToken();
     if (token) revokeDriveAccessToken(token);
+    else {
+      clearCachedAccessToken();
+      clearSavedDriveEmail();
+    }
     setDriveClient(null);
     setDriveUser(null);
+    setSavedDriveEmail(null);
+    setTokenExpiresAt(null);
     setDriveRootId(null);
     setDriveBoards([]);
     showToast('Disconnected from Google Drive');
@@ -524,14 +674,24 @@ export function App() {
           showToast(result.pulledChanges ? 'Synced & merged remote changes' : 'Synced with Google Drive');
         }
       } catch (err) {
-        setSyncStatuses((prev) => ({ ...prev, [tid]: 'error' }));
         if (err instanceof DriveAuthExpiredError) {
-          clearCachedAccessToken();
-          setDriveClient(null);
-          setDriveUser(null);
-          showToast('Google Drive session expired — reconnect to sync');
-        } else if (!silent) {
-          showToast(err instanceof Error ? err.message : 'Drive sync failed');
+          const freshCli = await renewDriveClientSilently();
+          if (freshCli) {
+            pendingResyncTabsRef.current.add(tid);
+            setSyncStatuses((prev) => ({ ...prev, [tid]: 'dirty' }));
+          } else {
+            setSyncStatuses((prev) => ({ ...prev, [tid]: 'error' }));
+            clearCachedAccessToken();
+            setDriveClient(null);
+            setDriveUser(null);
+            setTokenExpiresAt(null);
+            showToast('Google Drive session expired — click Connect Drive to reconnect');
+          }
+        } else {
+          setSyncStatuses((prev) => ({ ...prev, [tid]: 'error' }));
+          if (!silent) {
+            showToast(err instanceof Error ? err.message : 'Drive sync failed');
+          }
         }
       } finally {
         syncingRef.current = false;
@@ -541,7 +701,7 @@ export function App() {
         }
       }
     },
-    [driveClient, persistRecord, scheduleDriveSync, showToast],
+    [driveClient, persistRecord, renewDriveClientSilently, scheduleDriveSync, showToast],
   );
   syncTabNowRef.current = syncTabNow;
 
@@ -1139,6 +1299,7 @@ export function App() {
               localBoards={storedBoards}
               driveBoards={driveBoards}
               driveUser={driveUser}
+              savedDriveEmail={savedDriveEmail}
               driveLoading={driveLoading}
               onCreateBoard={() => setNewBoardOpen(true)}
               onOpenLocalBoard={handleOpenLocalBoard}
@@ -1394,7 +1555,10 @@ export function App() {
           showToast('Saved Web OAuth Client ID');
         }}
         driveUser={driveUser}
-        onConnectDrive={() => void handleConnectDrive()}
+        savedDriveEmail={savedDriveEmail}
+        tokenExpiresAt={tokenExpiresAt}
+        onConnectDrive={() => void handleConnectDrive(false)}
+        onSwitchDriveAccount={() => void handleConnectDrive(true)}
         onDisconnectDrive={handleDisconnectDrive}
         hasActiveBoard={Boolean(activeBoard)}
         onExportPng={() => {

@@ -14,6 +14,7 @@ interface HomeViewProps {
   localBoards: StoredBoardRecord[];
   driveBoards: DriveEntry[];
   driveUser: GoogleUserInfo | null;
+  savedDriveEmail?: string | null;
   driveLoading: boolean;
   onCreateBoard: () => void;
   onOpenLocalBoard: (record: StoredBoardRecord) => void;
@@ -39,6 +40,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   localBoards,
   driveBoards,
   driveUser,
+  savedDriveEmail,
   driveLoading,
   onCreateBoard,
   onOpenLocalBoard,
@@ -118,9 +120,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </p>
               </div>
               <div style={{ display: 'flex', gap: 8 }}>
-                <button id="btn-home-connect-drive" className="pill-btn primary" onClick={onConnectDrive}>
+                <button
+                  id="btn-home-connect-drive"
+                  className="pill-btn primary"
+                  onClick={onConnectDrive}
+                  title={savedDriveEmail ? `Quick 1-click reconnect (${savedDriveEmail})` : 'Connect Google Drive'}
+                >
                   <Cloud size={15} />
-                  <span>Connect Google Drive</span>
+                  <span>{savedDriveEmail ? 'Reconnect Google Drive' : 'Connect Google Drive'}</span>
                 </button>
               </div>
             </div>

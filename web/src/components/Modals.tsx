@@ -118,7 +118,10 @@ interface SettingsModalProps {
   clientId: string;
   onSaveClientId: (cid: string) => void;
   driveUser: GoogleUserInfo | null;
+  savedDriveEmail: string | null;
+  tokenExpiresAt: number | null;
   onConnectDrive: () => void;
+  onSwitchDriveAccount: () => void;
   onDisconnectDrive: () => void;
   hasActiveBoard: boolean;
   onExportPng: () => void;
@@ -136,7 +139,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   clientId,
   onSaveClientId,
   driveUser,
+  savedDriveEmail,
+  tokenExpiresAt,
   onConnectDrive,
+  onSwitchDriveAccount,
   onDisconnectDrive,
   hasActiveBoard,
   onExportPng,
@@ -201,23 +207,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <span style={{ fontSize: 13, color: 'var(--success)', fontWeight: 600 }}>
                   Connected as {driveUser.email}
                 </span>
+                <button type="button" className="pill-btn" onClick={onSwitchDriveAccount}>
+                  Switch Account
+                </button>
                 <button type="button" className="pill-btn" onClick={onDisconnectDrive}>
                   <LogOut size={14} /> Sign Out
                 </button>
               </>
             ) : (
-              <button
-                type="button"
-                className="pill-btn primary"
-                onClick={() => {
-                  if (draftCid.trim() !== clientId.trim()) onSaveClientId(draftCid);
-                  onConnectDrive();
-                }}
-              >
-                <Cloud size={14} /> Connect Google Drive
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="pill-btn primary"
+                  onClick={() => {
+                    if (draftCid.trim() !== clientId.trim()) onSaveClientId(draftCid);
+                    onConnectDrive();
+                  }}
+                >
+                  <Cloud size={14} /> {savedDriveEmail ? `Reconnect (${savedDriveEmail})` : 'Connect Google Drive'}
+                </button>
+                {savedDriveEmail && (
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    onClick={() => {
+                      if (draftCid.trim() !== clientId.trim()) onSaveClientId(draftCid);
+                      onSwitchDriveAccount();
+                    }}
+                  >
+                    Switch Account
+                  </button>
+                )}
+              </>
             )}
           </div>
+          {driveUser && (
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 6 }}>
+              Session persists across browser tabs &amp; auto-renews while open
+              {tokenExpiresAt ? ` (next renewal in ~${Math.max(1, Math.round((tokenExpiresAt - Date.now()) / 60_000))}m)` : ''}.
+            </div>
+          )}
 
           <details className="guide-box" style={{ marginTop: 12 }}>
             <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--text-primary)' }}>
