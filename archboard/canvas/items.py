@@ -88,6 +88,51 @@ def resolve_text_align(model: BoardItem) -> tuple[str, Qt.AlignmentFlag]:
     return "left", Qt.AlignmentFlag.AlignLeft
 
 
+def build_text_font(
+    font_size: int,
+    *,
+    bold: bool = False,
+    italic: bool = False,
+    underline: bool = False,
+    typewriter: bool = False,
+    default_weight: QFont.Weight = QFont.Weight.Normal,
+) -> QFont:
+    """Build a QFont honoring Bold, Italic, Underline, and Typewriter (Courier New monospace) styles."""
+    sz = max(8, int(font_size))
+    if typewriter:
+        font = QFont("Courier New", sz)
+        font.setStyleHint(QFont.StyleHint.TypeWriter)
+    else:
+        font = QFont("Segoe UI", sz)
+    font.setWeight(QFont.Weight.Bold if bold else default_weight)
+    font.setItalic(bool(italic))
+    font.setUnderline(bool(underline))
+    return font
+
+
+def font_for_item(
+    model: BoardItem,
+    font_size: int | None = None,
+    default_weight: QFont.Weight | None = None,
+) -> QFont:
+    """Construct the styled QFont for any text-bearing BoardItem (text, sticky, shape, callout)."""
+    if font_size is None:
+        default_fs = 18 if model.kind == "text" else (12 if model.kind == "callout" else 14)
+        font_size = int(model.data.get("font_size", default_fs))
+    if default_weight is None:
+        default_weight = (
+            QFont.Weight.Medium if model.kind in ("shape", "callout") else QFont.Weight.Normal
+        )
+    return build_text_font(
+        font_size,
+        bold=bool(model.data.get("bold", False)),
+        italic=bool(model.data.get("italic", False)),
+        underline=bool(model.data.get("underline", False)),
+        typewriter=bool(model.data.get("typewriter", False)),
+        default_weight=default_weight,
+    )
+
+
 def build_link_text_document(
     text: str,
     font: QFont,
@@ -129,7 +174,12 @@ def build_link_text_document(
     body_html = "".join(parts).replace("\n", "<br/>")
     tcol = text_color.name()
     css_align = "center" if (align & Qt.AlignmentFlag.AlignHCenter) else ("right" if (align & Qt.AlignmentFlag.AlignRight) else "left")
-    doc.setHtml(f'<div style="color:{tcol}; text-align:{css_align};">{body_html}</div>')
+    extra_css = ""
+    if font.bold():
+        extra_css += " font-weight:700;"
+    if font.underline():
+        extra_css += " text-decoration:underline;"
+    doc.setHtml(f'<div style="color:{tcol}; text-align:{css_align};{extra_css}">{body_html}</div>')
     return doc
 
 
@@ -195,6 +245,9 @@ def compute_shape_autofit_size(
     cur_w: float,
     cur_h: float,
     shape_type: str = "rect",
+    *,
+    bold: bool = False,
+    typewriter: bool = False,
 ) -> tuple[float, float]:
     """Auto-expand geometry to fit typed text: wrap lines first -> grow vertically, then horizontally."""
     w = max(80.0, float(cur_w))
@@ -202,8 +255,9 @@ def compute_shape_autofit_size(
     if not text.strip():
         return w, h
 
-    font = QFont("Segoe UI", max(8, int(font_size)))
-    font.setWeight(QFont.Weight.Medium)
+    font = build_text_font(
+        font_size, bold=bold, typewriter=typewriter, default_weight=QFont.Weight.Medium
+    )
     fm = QFontMetricsF(font)
 
     pad_x = max(32.0, w * 0.32) if shape_type == "ellipse" else 28.0
@@ -253,6 +307,9 @@ def compute_shape_fit_to_text_at_width(
     shape_type: str = "rect",
     min_w: float = 72.0,
     min_h: float = 40.0,
+    *,
+    bold: bool = False,
+    typewriter: bool = False,
 ) -> tuple[float, float]:
     """Fit a geometry frame snugly to `text` at fixed `font_size`, respecting `target_w` as the wrap width.
 
@@ -260,8 +317,9 @@ def compute_shape_fit_to_text_at_width(
     - Wraps text at `target_w` (ensuring at least the longest word fits).
     - Shrinks excess empty horizontal & vertical space so the bounding box hugs the text cleanly.
     """
-    font = QFont("Segoe UI", max(8, int(font_size)))
-    font.setWeight(QFont.Weight.Medium)
+    font = build_text_font(
+        font_size, bold=bold, typewriter=typewriter, default_weight=QFont.Weight.Medium
+    )
     fm = QFontMetricsF(font)
     lh = max(fm.lineSpacing(), fm.height(), 16.0)
     is_ellipse = shape_type == "ellipse"
@@ -378,9 +436,14 @@ def compute_callout_autofit_size(
     min_w: float = 160.0,
     min_h: float = 48.0,
     max_single_line_w: float = 440.0,
+    *,
+    bold: bool = False,
+    typewriter: bool = False,
 ) -> tuple[float, float]:
     """Compute bounding box (box_w, box_h) for a CalloutItem so typed notes never clip."""
-    font = QFont("Segoe UI", max(8, int(font_size)), QFont.Weight.Medium)
+    font = build_text_font(
+        font_size, bold=bold, typewriter=typewriter, default_weight=QFont.Weight.Medium
+    )
     fm = QFontMetricsF(font)
     lh = max(fm.lineSpacing(), fm.height(), 14.0)
     pad_x = 26.0
@@ -409,11 +472,14 @@ def compute_sticky_autofit_height(
     font_size: int,
     width: float,
     min_h: float = 180.0,
+    *,
+    bold: bool = False,
+    typewriter: bool = False,
 ) -> float:
     """Expand StickyNoteItem height vertically when multi-line note text grows beyond current height."""
     if not text:
         return round(min_h, 1)
-    font = QFont("Segoe UI", max(8, int(font_size)))
+    font = build_text_font(font_size, bold=bold, typewriter=typewriter)
     doc = QTextDocument()
     doc.setDocumentMargin(0.0)
     doc.setDefaultFont(font)
@@ -430,6 +496,9 @@ def compute_smart_adaptive_font_size(
     base_font_size: int,
     inner_rect: QRectF,
     scale_hint: float = 1.0,
+    *,
+    bold: bool = False,
+    typewriter: bool = False,
 ) -> int:
     """Compute smart-adaptive font size so text reflows and scales smoothly inside `inner_rect`."""
     if not text.strip():
@@ -441,8 +510,9 @@ def compute_smart_adaptive_font_size(
     target = max(9, min(56, int(round(base_font_size * max(0.55, min(2.8, scale_hint))))))
 
     def _fits(sz: int) -> bool:
-        f = QFont("Segoe UI", sz)
-        f.setWeight(QFont.Weight.Medium)
+        f = build_text_font(
+            sz, bold=bold, typewriter=typewriter, default_weight=QFont.Weight.Medium
+        )
         doc = QTextDocument()
         doc.setDocumentMargin(0.0)
         doc.setDefaultFont(f)
@@ -1411,9 +1481,8 @@ class StickyNoteItem(BaseBoardGraphicsItem):
         text = self.model.data.get("text", "")
         if not text:
             return None
-        font_size = int(self.model.data.get("font_size", 14))
         _, qt_align = resolve_text_align(self.model)
-        return (text, self.content_rect().adjusted(14, 18, -14, -12), QFont("Segoe UI", font_size), qt_align, False)
+        return (text, self.content_rect().adjusted(14, 18, -14, -12), font_for_item(self.model), qt_align, False)
 
     def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if self.model.locked:
@@ -1430,7 +1499,12 @@ class StickyNoteItem(BaseBoardGraphicsItem):
         if ok and text != self.model.data.get("text", ""):
             self.model.data["text"] = text
             self.model.height = compute_sticky_autofit_height(
-                text, int(self.model.data.get("font_size", 14)), self.model.width, min_h=max(180.0, self.model.height)
+                text,
+                int(self.model.data.get("font_size", 14)),
+                self.model.width,
+                min_h=max(180.0, self.model.height),
+                bold=bool(self.model.data.get("bold", False)),
+                typewriter=bool(self.model.data.get("typewriter", False)),
             )
             self.sync_from_model()
             self.board_scene.push_modify_command([before], [copy.deepcopy(self.model)], "Edit Sticky Note")
@@ -1442,7 +1516,6 @@ class StickyNoteItem(BaseBoardGraphicsItem):
         bg = QColor(self.model.data.get("bg_color", "#FEF08A"))
         border = QColor(self.model.data.get("border_color", "#CA8A04"))
         text_color = QColor(self.model.data.get("text_color", "#1E293B"))
-        font_size = int(self.model.data.get("font_size", 14))
 
         # Subtle drop shadow
         painter.setBrush(QBrush(QColor(15, 23, 42, 28)))
@@ -1466,7 +1539,7 @@ class StickyNoteItem(BaseBoardGraphicsItem):
         if not self._inline_editing:
             text_rect = r.adjusted(14, 18, -14, -12)
             text = self.model.data.get("text", "")
-            font = QFont("Segoe UI", font_size)
+            font = font_for_item(self.model)
             _, qt_align = resolve_text_align(self.model)
             if not text:
                 muted = QColor(text_color)
@@ -1489,11 +1562,7 @@ class TextBoxItem(BaseBoardGraphicsItem):
     """Direct on-canvas editable text box with live auto-expanding frame and clickable hyperlinks."""
 
     def _text_font(self) -> QFont:
-        font_size = int(self.model.data.get("font_size", 18))
-        font = QFont("Segoe UI", font_size)
-        font.setBold(bool(self.model.data.get("bold", False)))
-        font.setItalic(bool(self.model.data.get("italic", False)))
-        return font
+        return font_for_item(self.model)
 
     def autofit_to_text(self, text: str | None = None) -> None:
         """Expand or shrink bounding box around `text`; preserves fixed wrap width if manually resized."""
@@ -1604,6 +1673,8 @@ class ShapeGraphicsItem(BaseBoardGraphicsItem):
         inner = shape_text_inner_rect(r, stype)
         text = str(self.model.data.get("text", ""))
         base_fs = int(self.model.data.get("font_size", 14))
+        is_bold = bool(self.model.data.get("bold", False))
+        is_tw = bool(self.model.data.get("typewriter", False))
         if self.model.data.get("font_size_manual"):
             # Prioritize fixed manual font size: never auto-scale text when resizing the frame
             eff_sz = max(8, base_fs)
@@ -1614,9 +1685,10 @@ class ShapeGraphicsItem(BaseBoardGraphicsItem):
                 scale_hint = math.sqrt((r.width() * r.height()) / max(1.0, ref_w * ref_h))
             else:
                 scale_hint = 1.0
-            eff_sz = compute_smart_adaptive_font_size(text, base_fs, inner, scale_hint=scale_hint)
-        font = QFont("Segoe UI", eff_sz)
-        font.setWeight(QFont.Weight.Medium)
+            eff_sz = compute_smart_adaptive_font_size(
+                text, base_fs, inner, scale_hint=scale_hint, bold=is_bold, typewriter=is_tw
+            )
+        font = font_for_item(self.model, font_size=eff_sz, default_weight=QFont.Weight.Medium)
         return font, inner
 
     def _on_resize_finished(self, handle: str) -> None:
@@ -1633,7 +1705,14 @@ class ShapeGraphicsItem(BaseBoardGraphicsItem):
         old_y = float(self.model.y)
         old_w = float(self.model.width)
         old_h = float(self.model.height)
-        fit_w, fit_h = compute_shape_fit_to_text_at_width(text, fs, old_w, stype)
+        fit_w, fit_h = compute_shape_fit_to_text_at_width(
+            text,
+            fs,
+            old_w,
+            stype,
+            bold=bool(self.model.data.get("bold", False)),
+            typewriter=bool(self.model.data.get("typewriter", False)),
+        )
 
         # Anchor opposite edge of the handle dragged; center vertically on pure horizontal drags
         if "l" in handle:
@@ -1689,7 +1768,15 @@ class ShapeGraphicsItem(BaseBoardGraphicsItem):
         fs = int(self.model.data.get("font_size", 14))
         self.model.data["text"] = text
         if text.strip():
-            new_w, new_h = compute_shape_autofit_size(text, fs, self.model.width, self.model.height, stype)
+            new_w, new_h = compute_shape_autofit_size(
+                text,
+                fs,
+                self.model.width,
+                self.model.height,
+                stype,
+                bold=bool(self.model.data.get("bold", False)),
+                typewriter=bool(self.model.data.get("typewriter", False)),
+            )
             # Expand centered cleanly
             cx = self.model.x + self.model.width * 0.5
             cy = self.model.y + self.model.height * 0.5
@@ -1901,9 +1988,8 @@ class CalloutGraphicsItem(BaseBoardGraphicsItem):
             return None
         _, box = self._geom()
         text = str(self.model.data.get("text", "Callout"))
-        font_size = int(self.model.data.get("font_size", 12))
         _, qt_align = resolve_text_align(self.model)
-        return (text, box.adjusted(10, 6, -10, -6), QFont("Segoe UI", font_size, QFont.Weight.Medium), qt_align, True)
+        return (text, box.adjusted(10, 6, -10, -6), font_for_item(self.model), qt_align, True)
 
     def content_rect(self) -> QRectF:
         tp, box = self._geom()
@@ -1923,7 +2009,12 @@ class CalloutGraphicsItem(BaseBoardGraphicsItem):
         )
         if ok and text != self.model.data.get("text", ""):
             self.model.data["text"] = text
-            bw, bh = compute_callout_autofit_size(text, int(self.model.data.get("font_size", 12)))
+            bw, bh = compute_callout_autofit_size(
+                text,
+                int(self.model.data.get("font_size", 12)),
+                bold=bool(self.model.data.get("bold", False)),
+                typewriter=bool(self.model.data.get("typewriter", False)),
+            )
             self.model.data["box_w"] = bw
             self.model.data["box_h"] = bh
             self.sync_from_model()
@@ -1951,7 +2042,6 @@ class CalloutGraphicsItem(BaseBoardGraphicsItem):
         stroke_col = QColor(self.model.data.get("stroke_color", "#DC2626"))
         fill_col = QColor(self.model.data.get("fill_color", "#FFFBEB"))
         text_col = QColor(self.model.data.get("text_color", "#0F172A"))
-        font_size = int(self.model.data.get("font_size", 12))
 
         # Elbow leader line
         attach = QPointF(box.left() if tp.x() < box.center().x() else box.right(), box.center().y())
@@ -1971,7 +2061,7 @@ class CalloutGraphicsItem(BaseBoardGraphicsItem):
 
         if not self._inline_editing:
             text = str(self.model.data.get("text", "Callout"))
-            font = QFont("Segoe UI", font_size, QFont.Weight.Medium)
+            font = font_for_item(self.model)
             text_rect = box.adjusted(10, 6, -10, -6)
             _, qt_align = resolve_text_align(self.model)
             if extract_urls(text):

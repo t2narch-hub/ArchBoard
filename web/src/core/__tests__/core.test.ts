@@ -429,4 +429,23 @@ describe('ArchBoard Web Google Drive session persistence', () => {
     auth.clearSavedDriveEmail();
     expect(auth.getSavedDriveEmail()).toBeNull();
   });
+
+  it('builds Bold (weight 700) and Typewriter (Courier New monospace) fonts and expands autofit width', async () => {
+    const geom = await import('../geometry');
+    const normalFont = geom.buildCssFont(16, false, false, 500, false);
+    const boldFont = geom.buildCssFont(16, true, false, 500, false);
+    const twFont = geom.buildCssFont(16, false, false, 400, true);
+    const boldTwFont = geom.buildCssFont(16, true, false, 500, true);
+
+    expect(normalFont).toContain(' 500 ');
+    expect(normalFont).toContain('"Inter"');
+    expect(boldFont).toContain(' 700 ');
+    expect(twFont).toContain('"Courier New"');
+    expect(boldTwFont).toContain(' 700 ');
+    expect(boldTwFont).toContain('"Courier New"');
+
+    const normalBox = geom.computeTextboxAutofitSize('Architectural Specification Note', 18, false, false, 64, 34, false);
+    const twBox = geom.computeTextboxAutofitSize('Architectural Specification Note', 18, false, false, 64, 34, true);
+    expect(twBox.w).toBeGreaterThan(normalBox.w);
+  });
 });

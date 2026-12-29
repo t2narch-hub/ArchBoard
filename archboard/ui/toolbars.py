@@ -314,6 +314,27 @@ class ContextSelectionBar(QFrame):
         self.font_stepper.valueChanged.connect(self._change_font_size)
         lay.addWidget(self.font_stepper)
 
+        # Text style toggle buttons (Bold / Underline / Typewriter)
+        self._text_style_btns: dict[str, QToolButton] = {}
+        for style_key, ico_name, tr_key in (
+            ("bold", "text_bold", "ctx.text_bold"),
+            ("underline", "text_underline", "ctx.text_underline"),
+            ("typewriter", "text_typewriter", "ctx.text_typewriter"),
+        ):
+            sbtn = QToolButton()
+            sbtn.setCheckable(True)
+            sbtn.setCursor(Qt.CursorShape.PointingHandCursor)
+            sbtn.setFixedSize(34, 34)
+            sbtn.setIcon(make_tool_icon(ico_name, dark_mode=dark_mode, size=18))
+            sbtn.setIconSize(QSize(18, 18))
+            sbtn.setToolTip(tr(tr_key))
+            sbtn.clicked.connect(lambda checked=False, k=style_key: self.toggle_text_style(k))
+            self._text_style_btns[style_key] = sbtn
+            lay.addWidget(sbtn)
+        self.btn_text_bold = self._text_style_btns["bold"]
+        self.btn_text_underline = self._text_style_btns["underline"]
+        self.btn_text_typewriter = self._text_style_btns["typewriter"]
+
         # Text horizontal alignment buttons (Left / Center / Right)
         self._text_align_group = QButtonGroup(self)
         self._text_align_group.setExclusive(True)
@@ -492,6 +513,12 @@ class ContextSelectionBar(QFrame):
         for d in self._dividers:
             d.setStyleSheet(f"background-color: {div_col}; border: none;")
         self.font_stepper.refresh_theme(dark_mode)
+        for style_key, ico_name in (
+            ("bold", "text_bold"),
+            ("underline", "text_underline"),
+            ("typewriter", "text_typewriter"),
+        ):
+            self._text_style_btns[style_key].setIcon(make_tool_icon(ico_name, dark_mode=dark_mode, size=18))
         for align_key, ico_name in (
             ("left", "text_align_left"),
             ("center", "text_align_center"),
@@ -527,6 +554,9 @@ class ContextSelectionBar(QFrame):
         self.btn_color.setText(tr("ctx.color"))
         self.btn_fill.setText(tr("ctx.fill"))
         self.btn_text_color.setText(tr("ctx.text_color"))
+        self.btn_text_bold.setToolTip(tr("ctx.text_bold"))
+        self.btn_text_underline.setToolTip(tr("ctx.text_underline"))
+        self.btn_text_typewriter.setToolTip(tr("ctx.text_typewriter"))
         self.btn_text_left.setToolTip(tr("ctx.text_align_left"))
         self.btn_text_center.setToolTip(tr("ctx.text_align_center"))
         self.btn_text_right.setToolTip(tr("ctx.text_align_right"))
@@ -612,6 +642,8 @@ class ContextSelectionBar(QFrame):
         self.btn_fill.setVisible(has_fill)
         self.btn_text_color.setVisible(has_text_color)
         self.font_stepper.setVisible(has_font)
+        for sbtn in self._text_style_btns.values():
+            sbtn.setVisible(has_font)
         for abtn in self._text_align_btns.values():
             abtn.setVisible(has_font)
         self.btn_quick_align.setVisible(alignable_count >= 2)
@@ -648,6 +680,10 @@ class ContextSelectionBar(QFrame):
             self.font_stepper.blockSignals(True)
             self.font_stepper.setValue(int(ref_t.model.data.get("font_size", 14 if ref_t.model.kind == "shape" else 16)))
             self.font_stepper.blockSignals(False)
+            for sk, sbtn in self._text_style_btns.items():
+                sbtn.blockSignals(True)
+                sbtn.setChecked(bool(ref_t.model.data.get(sk, False)))
+                sbtn.blockSignals(False)
             cur_align, _ = resolve_text_align(ref_t.model)
             for ak, abtn in self._text_align_btns.items():
                 abtn.blockSignals(True)
@@ -801,17 +837,102 @@ class ContextSelectionBar(QFrame):
             return
         self.apply_text_color(hex_c)
 
-    def _change_font_size(self, val: int) -> None:
-        if not self._items:
-            return
-        from PySide6.QtGui import QFont
+    def _refit_text_model(self, m: BoardItem) -> None:
+        """Refit a text-bearing item model to its current font size and styles (Bold/Typewriter)."""
         from archboard.canvas.items import (
             compute_callout_autofit_size,
+            compute_shape_autofit_size,
             compute_shape_fit_to_text_at_width,
             compute_sticky_autofit_height,
             compute_textbox_autofit_size,
             compute_textbox_wrapped_size,
+            font_for_item,
         )
+
+        is_bold = bool(m.data.get("bold", False))
+        is_tw = bool(m.data.get("typewriter", False))
+        if m.kind == "text":
+            font = font_for_item(m)
+            if m.data.get("fixed_width"):
+                fw, fh = compute_textbox_wrapped_size(str(m.data.get("text", "")), font, float(m.width))
+            else:
+                fw, fh = compute_textbox_autofit_size(str(m.data.get("text", "")), font)
+            m.width = fw
+            m.height = fh
+        elif m.kind == "shape" and m.data.get("shape_type") in ("rect", "ellipse"):
+            txt = str(m.data.get("text", ""))
+            if txt.strip():
+                fs = int(m.data.get("font_size", 14))
+                stype = str(m.data.get("shape_type", "rect"))
+                if m.data.get("font_size_manual"):
+                    fw, fh = compute_shape_fit_to_text_at_width(
+                        txt, fs, m.width, stype, bold=is_bold, typewriter=is_tw
+                    )
+                else:
+                    fw, fh = compute_shape_autofit_size(
+                        txt, fs, m.width, m.height, stype, bold=is_bold, typewriter=is_tw
+                    )
+                cx = m.x + m.width * 0.5
+                cy = m.y + m.height * 0.5
+                m.width = fw
+                m.height = fh
+                m.x = cx - fw * 0.5
+                m.y = cy - fh * 0.5
+                m.data["text_ref_w"] = fw
+                m.data["text_ref_h"] = fh
+        elif m.kind == "callout":
+            fs = int(m.data.get("font_size", 12))
+            bw, bh = compute_callout_autofit_size(
+                str(m.data.get("text", "")), fs, bold=is_bold, typewriter=is_tw
+            )
+            m.data["box_w"] = bw
+            m.data["box_h"] = bh
+        elif m.kind == "sticky":
+            fs = int(m.data.get("font_size", 14))
+            m.height = compute_sticky_autofit_height(
+                str(m.data.get("text", "")),
+                fs,
+                m.width,
+                min_h=max(180.0, m.height),
+                bold=is_bold,
+                typewriter=is_tw,
+            )
+
+    def toggle_text_style(self, style_key: str) -> None:
+        """Toggle bold, underline, or typewriter style on all selected unlocked text-bearing items."""
+        if not self._items or style_key not in ("bold", "underline", "typewriter"):
+            return
+        targets = [
+            g for g in self._items
+            if not g.model.locked
+            and (
+                g.model.kind in ("sticky", "text", "callout")
+                or (g.model.kind == "shape" and g.model.data.get("shape_type") in ("rect", "ellipse"))
+            )
+        ]
+        if not targets:
+            return
+        new_val = not bool(targets[0].model.data.get(style_key, False))
+        before = [copy.deepcopy(g.model) for g in targets]
+        after = []
+        for g in targets:
+            m = copy.deepcopy(g.model)
+            m.data[style_key] = new_val
+            if style_key in ("bold", "typewriter"):
+                self._refit_text_model(m)
+            after.append(m)
+        label = {"bold": "Toggle Bold", "underline": "Toggle Underline", "typewriter": "Toggle Typewriter"}[style_key]
+        if any(b.to_dict() != a.to_dict() for b, a in zip(before, after)):
+            self.board_scene.push_modify_command(before, after, label)
+        btn = self._text_style_btns.get(style_key)
+        if btn is not None:
+            btn.blockSignals(True)
+            btn.setChecked(new_val)
+            btn.blockSignals(False)
+
+    def _change_font_size(self, val: int) -> None:
+        if not self._items:
+            return
 
         before = [copy.deepcopy(g.model) for g in self._items]
         after = []
@@ -821,40 +942,9 @@ class ContextSelectionBar(QFrame):
                 m.kind == "shape" and m.data.get("shape_type") in ("rect", "ellipse")
             ):
                 m.data["font_size"] = val
-                if m.kind == "text":
-                    font = QFont("Segoe UI", int(val))
-                    font.setBold(bool(m.data.get("bold", False)))
-                    font.setItalic(bool(m.data.get("italic", False)))
-                    if m.data.get("fixed_width"):
-                        fw, fh = compute_textbox_wrapped_size(
-                            str(m.data.get("text", "")), font, float(m.width)
-                        )
-                    else:
-                        fw, fh = compute_textbox_autofit_size(str(m.data.get("text", "")), font)
-                    m.width = fw
-                    m.height = fh
-                elif m.kind == "shape":
+                if m.kind == "shape":
                     m.data["font_size_manual"] = True
-                    txt = str(m.data.get("text", ""))
-                    if txt.strip():
-                        stype = str(m.data.get("shape_type", "rect"))
-                        fw, fh = compute_shape_fit_to_text_at_width(txt, int(val), m.width, stype)
-                        cx = m.x + m.width * 0.5
-                        cy = m.y + m.height * 0.5
-                        m.width = fw
-                        m.height = fh
-                        m.x = cx - fw * 0.5
-                        m.y = cy - fh * 0.5
-                        m.data["text_ref_w"] = fw
-                        m.data["text_ref_h"] = fh
-                elif m.kind == "callout":
-                    bw, bh = compute_callout_autofit_size(str(m.data.get("text", "")), int(val))
-                    m.data["box_w"] = bw
-                    m.data["box_h"] = bh
-                elif m.kind == "sticky":
-                    m.height = compute_sticky_autofit_height(
-                        str(m.data.get("text", "")), int(val), m.width, min_h=max(180.0, m.height)
-                    )
+                self._refit_text_model(m)
             after.append(m)
         self.board_scene.push_modify_command(before, after, "Change Font Size")
 

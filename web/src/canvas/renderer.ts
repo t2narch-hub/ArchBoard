@@ -191,6 +191,8 @@ function drawWrappedText(
     valignCenter?: boolean;
     bold?: boolean;
     italic?: boolean;
+    underline?: boolean;
+    typewriter?: boolean;
     weight?: number;
     highlightLinks?: boolean;
     linkColor?: string;
@@ -199,7 +201,7 @@ function drawWrappedText(
   if (!text) return;
   const px = Math.round(fontSize * 1.25);
   const lh = Math.max(px * 1.35, 20);
-  const fontCss = buildCssFont(fontSize, opts.bold, opts.italic, opts.weight);
+  const fontCss = buildCssFont(fontSize, opts.bold, opts.italic, opts.weight, opts.typewriter);
   const lines = wrapTextLines(text, Math.max(16, rect.w), fontCss, px);
 
   ctx.save();
@@ -215,6 +217,7 @@ function drawWrappedText(
   const startY = opts.valignCenter ? rect.y + Math.max(0, (rect.h - totalH) * 0.5) : rect.y;
   const hasUrl = Boolean(opts.highlightLinks && extractUrls(text).length > 0);
   const linkHex = opts.linkColor || '#1A73E8';
+  const ulThick = Math.max(1.25, px * (opts.bold ? 0.085 : 0.068));
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -226,10 +229,13 @@ function drawWrappedText(
         if (span.url) {
           ctx.fillStyle = linkHex;
           ctx.fillText(span.text, span.x, y);
-          ctx.fillRect(span.x, y + px + 1.2, span.w, 1.35);
+          ctx.fillRect(span.x, y + px + 1.2, span.w, Math.max(1.35, ulThick));
         } else {
           ctx.fillStyle = color;
           ctx.fillText(span.text, span.x, y);
+          if (opts.underline && span.text.trim().length > 0) {
+            ctx.fillRect(span.x, y + px + 1.2, span.w, ulThick);
+          }
         }
       }
     } else {
@@ -238,6 +244,16 @@ function drawWrappedText(
         opts.align === 'center' ? rect.x + rect.w * 0.5 : opts.align === 'right' ? rect.x + rect.w : rect.x;
       ctx.fillStyle = color;
       ctx.fillText(line, drawX, y);
+      if (opts.underline && line.trim().length > 0) {
+        const lineW = ctx.measureText(line).width;
+        const ulX =
+          opts.align === 'center'
+            ? rect.x + (rect.w - lineW) * 0.5
+            : opts.align === 'right'
+              ? rect.x + rect.w - lineW
+              : rect.x;
+        ctx.fillRect(ulX, y + px + 1.2, lineW, ulThick);
+      }
       ctx.textAlign = 'left';
     }
   }
@@ -411,6 +427,10 @@ function drawItem(
       drawWrappedText(ctx, String(item.data.text ?? ''), { x: bp[0] + 10, y: bp[1] + 6, w: bw - 20, h: bh - 12 }, fs, tcol, {
         align: resolveTextAlign(item),
         valignCenter: true,
+        bold: Boolean(item.data.bold),
+        italic: Boolean(item.data.italic),
+        underline: Boolean(item.data.underline),
+        typewriter: Boolean(item.data.typewriter),
         weight: 500,
         highlightLinks: true,
       });
@@ -536,7 +556,15 @@ function drawItem(
         { x: 14, y: 18, w: Math.max(20, w - 28), h: Math.max(20, h - 30) },
         fs,
         txt ? tcol : 'rgba(30,41,59,0.45)',
-        { align: resolveTextAlign(item), valignCenter: false, highlightLinks: Boolean(txt) },
+        {
+          align: resolveTextAlign(item),
+          valignCenter: false,
+          bold: Boolean(item.data.bold),
+          italic: Boolean(item.data.italic),
+          underline: Boolean(txt && item.data.underline),
+          typewriter: Boolean(item.data.typewriter),
+          highlightLinks: Boolean(txt),
+        },
       );
     }
   } else if (item.kind === 'text') {
@@ -556,6 +584,8 @@ function drawItem(
         valignCenter: false,
         bold: Boolean(item.data.bold),
         italic: Boolean(item.data.italic),
+        underline: Boolean(item.data.underline),
+        typewriter: Boolean(item.data.typewriter),
         highlightLinks: true,
         linkColor: isDarkHex(col) ? '#1A73E8' : '#60A5FA',
       });
@@ -611,6 +641,10 @@ function drawItem(
           {
             align: resolveTextAlign(item),
             valignCenter: true,
+            bold: Boolean(item.data.bold),
+            italic: Boolean(item.data.italic),
+            underline: Boolean(item.data.underline),
+            typewriter: Boolean(item.data.typewriter),
             weight: 500,
             highlightLinks: true,
             linkColor: bgIsDark ? '#93C5FD' : '#0B57D0',

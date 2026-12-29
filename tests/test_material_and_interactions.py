@@ -1243,5 +1243,84 @@ def test_context_bar_text_color_for_sticky_shape_and_callout(qapp, tmp_path: Pat
     assert g_tx.model.data["color"] == "#2563EB"
 
 
+def test_context_bar_bold_underline_typewriter_styles(qapp, tmp_path) -> None:
+    from PySide6.QtGui import QColor, QFont
+    from archboard.canvas.items import build_link_text_document, font_for_item
+    from archboard.canvas.scene import BoardScene
+    from archboard.core.models import BoardDocument, BoardItem
+    from archboard.ui.toolbars import ContextSelectionBar
+
+    doc = BoardDocument(name="Text Style Test")
+    scene = BoardScene(doc, tmp_path)
+    ctx = ContextSelectionBar(scene, dark_mode=False)
+
+    txt = BoardItem(
+        id="tx_s",
+        kind="text",
+        x=40,
+        y=40,
+        width=180,
+        height=40,
+        data={"text": "ArchBoard Note", "color": "#0F172A", "font_size": 18},
+    )
+    rect = BoardItem(
+        id="sh_s",
+        kind="shape",
+        x=260,
+        y=40,
+        width=180,
+        height=80,
+        data={"shape_type": "rect", "text": "Node Alpha", "font_size": 14},
+    )
+    sticky = BoardItem(
+        id="st_s",
+        kind="sticky",
+        x=480,
+        y=40,
+        width=200,
+        height=180,
+        data={"text": "Sticky Memo", "font_size": 14},
+    )
+    scene.push_add_command([txt, rect, sticky], "Add Styled Items")
+
+    g_tx = scene.graphics_items["tx_s"]
+    g_sh = scene.graphics_items["sh_s"]
+    g_st = scene.graphics_items["st_s"]
+
+    ctx.update_for_selection([g_tx, g_sh, g_st])
+    assert ctx.btn_text_bold.isVisibleTo(ctx) is True
+    assert ctx.btn_text_underline.isVisibleTo(ctx) is True
+    assert ctx.btn_text_typewriter.isVisibleTo(ctx) is True
+    assert ctx.btn_text_bold.isChecked() is False
+    assert ctx.btn_text_underline.isChecked() is False
+    assert ctx.btn_text_typewriter.isChecked() is False
+
+    # Toggle Bold -> applies to all 3 items + checked state + font_for_item weight Bold
+    ctx.toggle_text_style("bold")
+    assert all(g.model.data.get("bold") is True for g in (g_tx, g_sh, g_st))
+    assert ctx.btn_text_bold.isChecked() is True
+    assert font_for_item(g_sh.model).bold() is True
+
+    # Toggle Underline -> applies + rich-text HTML includes text-decoration:underline
+    ctx.toggle_text_style("underline")
+    assert all(g.model.data.get("underline") is True for g in (g_tx, g_sh, g_st))
+    f_tx = font_for_item(g_tx.model)
+    assert f_tx.underline() is True
+    rich_doc = build_link_text_document("Visit https://example.com", f_tx, QColor("#0F172A"), QColor("#1A73E8"), 300.0)
+    assert "underline" in rich_doc.toHtml()
+
+    # Toggle Typewriter -> switches QFont to Courier New / TypeWriter hint
+    ctx.toggle_text_style("typewriter")
+    assert all(g.model.data.get("typewriter") is True for g in (g_tx, g_sh, g_st))
+    f_tw = font_for_item(g_st.model)
+    assert f_tw.family() == "Courier New"
+    assert f_tw.styleHint() == QFont.StyleHint.TypeWriter
+
+    # Undo reverts Typewriter cleanly
+    scene.undo_stack.undo()
+    assert all(g.model.data.get("typewriter") is not True for g in (g_tx, g_sh, g_st))
+    assert font_for_item(g_st.model).family() == "Segoe UI"
+
+
 
 

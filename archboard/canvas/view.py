@@ -1158,6 +1158,14 @@ class InfiniteCanvasView(QGraphicsView):
             return
         zoom = max(0.25, self.current_zoom())
 
+        from archboard.canvas.items import font_for_item
+
+        def _scaled_editor_font(base_font: QFont, min_base_px: float) -> QFont:
+            px_size = max(9, int(round(max(min_base_px, float(QFontInfo(base_font).pixelSize())) * zoom)))
+            f = QFont(base_font)
+            f.setPixelSize(px_size)
+            return f
+
         if isinstance(item, TextBoxItem):
             inner_local = item.content_rect().adjusted(6.0, 4.0, -6.0, -4.0)
             scene_poly = item.mapToScene(inner_local)
@@ -1171,13 +1179,7 @@ class InfiniteCanvasView(QGraphicsView):
                 w = max(56, vp_rect.width() + 18)
                 h = max(26, vp_rect.height() + 8)
             editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
-            base_font = item._text_font()
-            px_size = max(9, int(round(max(12.0, float(QFontInfo(base_font).pixelSize())) * zoom)))
-            f = QFont(base_font.family())
-            f.setPixelSize(px_size)
-            f.setBold(base_font.bold())
-            f.setItalic(base_font.italic())
-            editor.setFont(f)
+            editor.setFont(_scaled_editor_font(item._text_font(), 12.0))
         elif isinstance(item, ShapeGraphicsItem):
             inner_local = shape_text_inner_rect(
                 item.content_rect(),
@@ -1188,14 +1190,7 @@ class InfiniteCanvasView(QGraphicsView):
             w = max(48, vp_rect.width())
             h = max(28, vp_rect.height())
             editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
-            base_fs = int(item.model.data.get("font_size", 14))
-            base_font = QFont("Segoe UI", max(8, base_fs))
-            base_font.setWeight(QFont.Weight.Medium)
-            px_size = max(9, int(round(max(10.0, float(QFontInfo(base_font).pixelSize())) * zoom)))
-            f = QFont("Segoe UI")
-            f.setPixelSize(px_size)
-            f.setWeight(QFont.Weight.Medium)
-            editor.setFont(f)
+            editor.setFont(_scaled_editor_font(font_for_item(item.model), 10.0))
         elif isinstance(item, StickyNoteItem):
             inner_local = item.content_rect().adjusted(14.0, 18.0, -14.0, -12.0)
             scene_poly = item.mapToScene(inner_local)
@@ -1203,11 +1198,7 @@ class InfiniteCanvasView(QGraphicsView):
             w = max(60, vp_rect.width())
             h = max(36, vp_rect.height())
             editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
-            base_font = QFont("Segoe UI", int(item.model.data.get("font_size", 14)))
-            px_size = max(9, int(round(max(10.0, float(QFontInfo(base_font).pixelSize())) * zoom)))
-            f = QFont("Segoe UI")
-            f.setPixelSize(px_size)
-            editor.setFont(f)
+            editor.setFont(_scaled_editor_font(font_for_item(item.model), 10.0))
         elif isinstance(item, CalloutGraphicsItem):
             _, box = item._geom()
             inner_local = box.adjusted(10.0, 6.0, -10.0, -6.0)
@@ -1216,12 +1207,7 @@ class InfiniteCanvasView(QGraphicsView):
             w = max(60, vp_rect.width() + 8)
             h = max(24, vp_rect.height() + 4)
             editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
-            base_font = QFont("Segoe UI", int(item.model.data.get("font_size", 12)), QFont.Weight.Medium)
-            px_size = max(9, int(round(max(10.0, float(QFontInfo(base_font).pixelSize())) * zoom)))
-            f = QFont("Segoe UI")
-            f.setPixelSize(px_size)
-            f.setWeight(QFont.Weight.Medium)
-            editor.setFont(f)
+            editor.setFont(_scaled_editor_font(font_for_item(item.model), 10.0))
 
     def _on_inline_text_changed(self) -> None:
         editor = self._inline_editor
@@ -1230,6 +1216,8 @@ class InfiniteCanvasView(QGraphicsView):
             return
         text = editor.toPlainText()
         item.model.data["text"] = text
+        is_bold = bool(item.model.data.get("bold", False))
+        is_tw = bool(item.model.data.get("typewriter", False))
 
         if isinstance(item, TextBoxItem):
             # Preserve scaled wrap width if manually resized; otherwise auto-expand anchored at top-left
@@ -1251,6 +1239,8 @@ class InfiniteCanvasView(QGraphicsView):
                 self._inline_origin_w,
                 self._inline_origin_h,
                 stype,
+                bold=is_bold,
+                typewriter=is_tw,
             )
             cx = item.model.x + item.model.width * 0.5
             cy = item.model.y + item.model.height * 0.5
@@ -1266,14 +1256,19 @@ class InfiniteCanvasView(QGraphicsView):
         elif isinstance(item, StickyNoteItem):
             fs = int(item.model.data.get("font_size", 14))
             item.model.height = compute_sticky_autofit_height(
-                text, fs, item.model.width, min_h=max(180.0, self._inline_origin_h)
+                text,
+                fs,
+                item.model.width,
+                min_h=max(180.0, self._inline_origin_h),
+                bold=is_bold,
+                typewriter=is_tw,
             )
             item.sync_from_model()
             self.board_scene.update_connectors_for(item.item_id)
             self._reposition_inline_editor()
         elif isinstance(item, CalloutGraphicsItem):
             fs = int(item.model.data.get("font_size", 12))
-            bw, bh = compute_callout_autofit_size(text, fs)
+            bw, bh = compute_callout_autofit_size(text, fs, bold=is_bold, typewriter=is_tw)
             item.model.data["box_w"] = bw
             item.model.data["box_h"] = bh
             item.sync_from_model()
@@ -1357,7 +1352,12 @@ class InfiniteCanvasView(QGraphicsView):
             item.model.data["text_ref_w"] = float(item.model.width)
             item.model.data["text_ref_h"] = float(item.model.height)
         elif isinstance(item, CalloutGraphicsItem):
-            bw, bh = compute_callout_autofit_size(final_text, int(item.model.data.get("font_size", 12)))
+            bw, bh = compute_callout_autofit_size(
+                final_text,
+                int(item.model.data.get("font_size", 12)),
+                bold=bool(item.model.data.get("bold", False)),
+                typewriter=bool(item.model.data.get("typewriter", False)),
+            )
             item.model.data["box_w"] = bw
             item.model.data["box_h"] = bh
 

@@ -7,6 +7,7 @@ import {
   ArrowDownToLine,
   ArrowUpRight,
   ArrowUpToLine,
+  Bold,
   Check,
   ChevronDown,
   ChevronUp,
@@ -38,10 +39,35 @@ import {
   StickyNote,
   Trash2,
   Type,
+  Underline,
   Undo2,
   Unlock,
   X,
 } from 'lucide-react';
+
+const TypewriterIcon: React.FC<{ size?: number }> = ({ size = 16 }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.9"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <rect x="7.2" y="3.6" width="9.6" height="7" rx="1" />
+    <line x1="9.5" y1="6.2" x2="14.5" y2="6.2" />
+    <line x1="9.5" y1="8.6" x2="13.2" y2="8.6" />
+    <rect x="3.8" y="10.6" width="16.4" height="9.4" rx="2.2" />
+    <circle cx="7.4" cy="14" r="0.8" fill="currentColor" stroke="none" />
+    <circle cx="10.5" cy="14" r="0.8" fill="currentColor" stroke="none" />
+    <circle cx="13.6" cy="14" r="0.8" fill="currentColor" stroke="none" />
+    <circle cx="16.6" cy="14" r="0.8" fill="currentColor" stroke="none" />
+    <line x1="8.8" y1="17.2" x2="15.2" y2="17.2" />
+  </svg>
+);
 import {
   BoardItem,
   CANVAS_BACKGROUNDS,
@@ -210,6 +236,7 @@ interface ContextBarProps {
   onChangeFill: (hex: string) => void;
   onChangeTextColor: (hex: string) => void;
   onChangeFontSize: (size: number) => void;
+  onToggleTextStyle: (style: 'bold' | 'underline' | 'typewriter') => void;
   onChangeTextAlign: (align: TextAlignMode) => void;
   onFitFrameToText: () => void;
   onChangeOpacity: (op: number) => void;
@@ -229,6 +256,7 @@ export const ContextBar: React.FC<ContextBarProps> = ({
   onChangeFill,
   onChangeTextColor,
   onChangeFontSize,
+  onToggleTextStyle,
   onChangeTextAlign,
   onFitFrameToText,
   onChangeOpacity,
@@ -270,6 +298,9 @@ export const ContextBar: React.FC<ContextBarProps> = ({
   const curFontSize = hasText
     ? Number(textItems[0].data.font_size ?? (textItems[0].kind === 'text' ? 18 : 14))
     : 16;
+  const curBold = hasText ? Boolean(textItems[0].data.bold) : false;
+  const curUnderline = hasText ? Boolean(textItems[0].data.underline) : false;
+  const curTypewriter = hasText ? Boolean(textItems[0].data.typewriter) : false;
   const curAlign = hasText ? resolveTextAlign(textItems[0]) : 'left';
   const curTextColor = hasText
     ? String(
@@ -429,6 +460,33 @@ export const ContextBar: React.FC<ContextBarProps> = ({
                 <Plus size={13} />
               </button>
             </div>
+            <button
+              id="btn-text-bold"
+              className={`tool-btn ${curBold ? 'active' : ''}`}
+              style={{ width: 32, height: 32 }}
+              title="Bold"
+              onClick={() => onToggleTextStyle('bold')}
+            >
+              <Bold size={15} />
+            </button>
+            <button
+              id="btn-text-underline"
+              className={`tool-btn ${curUnderline ? 'active' : ''}`}
+              style={{ width: 32, height: 32 }}
+              title="Underline"
+              onClick={() => onToggleTextStyle('underline')}
+            >
+              <Underline size={15} />
+            </button>
+            <button
+              id="btn-text-typewriter"
+              className={`tool-btn ${curTypewriter ? 'active' : ''}`}
+              style={{ width: 32, height: 32 }}
+              title="Typewriter Style"
+              onClick={() => onToggleTextStyle('typewriter')}
+            >
+              <TypewriterIcon size={16} />
+            </button>
             <button
               className={`tool-btn ${curAlign === 'left' ? 'active' : ''}`}
               style={{ width: 32, height: 32 }}

@@ -556,12 +556,23 @@ function getMeasureCtx(): CanvasRenderingContext2D | null {
   return _measureCtx;
 }
 
-export function buildCssFont(fontSize: number, bold = false, italic = false, weight?: number): string {
+export const DEFAULT_FONT_FAMILY = '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif';
+export const TYPEWRITER_FONT_FAMILY =
+  '"Courier New", "Courier Prime", "Liberation Mono", "Consolas", ui-monospace, monospace';
+
+export function buildCssFont(
+  fontSize: number,
+  bold = false,
+  italic = false,
+  weight?: number,
+  typewriter = false,
+): string {
   const style = italic ? 'italic' : 'normal';
-  const w = weight ?? (bold ? 700 : 400);
+  const w = bold ? 700 : (weight ?? 400);
   // Desktop Qt uses point size (~1.333px on 96dpi Windows); scale cleanly for readable parity
   const px = Math.round(fontSize * 1.25);
-  return `${style} ${w} ${px}px "Inter", "Segoe UI", system-ui, -apple-system, sans-serif`;
+  const family = typewriter ? TYPEWRITER_FONT_FAMILY : DEFAULT_FONT_FAMILY;
+  return `${style} ${w} ${px}px ${family}`;
 }
 
 export function measureTextWidth(text: string, fontCss: string, fallbackPx = 18): number {
@@ -571,7 +582,8 @@ export function measureTextWidth(text: string, fontCss: string, fallbackPx = 18)
     return ctx.measureText(text).width;
   }
   // Fallback in non-DOM test environments (vitest node)
-  return text.length * fallbackPx * 0.56;
+  const factor = fontCss.includes('Courier New') ? 0.64 : fontCss.includes(' 700 ') ? 0.6 : 0.56;
+  return text.length * fallbackPx * factor;
 }
 
 /**
@@ -651,6 +663,7 @@ export function computeTextboxAutofitSize(
   italic = false,
   minW = 64,
   minH = 34,
+  typewriter = false,
 ): { w: number; h: number } {
   const px = Math.round(fontSize * 1.25);
   const lh = Math.max(px * 1.35, 20);
@@ -658,7 +671,7 @@ export function computeTextboxAutofitSize(
   const padY = 12;
   const baseMinH = Math.max(minH, Math.ceil(lh) + padY);
   if (!text) return { w: minW, h: baseMinH };
-  const fontCss = buildCssFont(fontSize, bold, italic);
+  const fontCss = buildCssFont(fontSize, bold, italic, undefined, typewriter);
   const rawLines = text.split('\n');
   let maxW = 0;
   for (const line of rawLines) {
@@ -678,6 +691,7 @@ export function computeTextboxWrappedSize(
   italic = false,
   minW = 48,
   minH = 34,
+  typewriter = false,
 ): { w: number; h: number } {
   const px = Math.round(fontSize * 1.25);
   const lh = Math.max(px * 1.35, 20);
@@ -686,12 +700,28 @@ export function computeTextboxWrappedSize(
   const boxW = Math.max(minW, targetW);
   const baseMinH = Math.max(minH, Math.ceil(lh) + padY);
   if (!text) return { w: Math.round(boxW), h: baseMinH };
-  const fontCss = buildCssFont(fontSize, bold, italic);
+  const fontCss = buildCssFont(fontSize, bold, italic, undefined, typewriter);
   const lines = wrapTextLines(text, Math.max(16, boxW - padX - 2), fontCss, px);
   return {
     w: Math.round(boxW),
     h: Math.round(Math.max(baseMinH, Math.ceil(lines.length * lh) + padY)),
   };
+}
+
+export function computeStickyAutofitHeight(
+  text: string,
+  fontSize: number,
+  width: number,
+  minH = 180,
+  bold = false,
+  typewriter = false,
+): number {
+  if (!text) return Math.round(minH);
+  const px = Math.round(fontSize * 1.25);
+  const lh = Math.max(px * 1.35, 20);
+  const fontCss = buildCssFont(fontSize, bold, false, undefined, typewriter);
+  const lines = wrapTextLines(text, Math.max(40, width - 28), fontCss, px);
+  return Math.round(Math.max(minH, Math.ceil(lines.length * lh) + 38));
 }
 
 // ------------------------------------------------------------------
@@ -713,6 +743,8 @@ export function computeSmartAdaptiveFontSize(
   innerW: number,
   innerH: number,
   scaleHint = 1.0,
+  bold = false,
+  typewriter = false,
 ): number {
   if (!text.trim()) return Math.max(8, Math.round(baseFontSize));
   const iw = Math.max(24, innerW);
@@ -722,7 +754,7 @@ export function computeSmartAdaptiveFontSize(
   const fits = (sz: number): boolean => {
     const px = Math.round(sz * 1.25);
     const lh = Math.max(px * 1.35, 20);
-    const fontCss = buildCssFont(sz, false, false, 500);
+    const fontCss = buildCssFont(sz, bold, false, 500, typewriter);
     const lines = wrapTextLines(text, iw, fontCss, px);
     return lines.length * lh <= ih + 2;
   };
@@ -747,7 +779,15 @@ export function resolveShapeFontSize(item: BoardItem): number {
   const refH = Number(item.data.text_ref_h ?? 0);
   const scaleHint =
     refW > 10 && refH > 10 ? Math.sqrt((item.width * item.height) / Math.max(1, refW * refH)) : 1.0;
-  return computeSmartAdaptiveFontSize(text, baseFs, inner.w, inner.h, scaleHint);
+  return computeSmartAdaptiveFontSize(
+    text,
+    baseFs,
+    inner.w,
+    inner.h,
+    scaleHint,
+    Boolean(item.data.bold),
+    Boolean(item.data.typewriter),
+  );
 }
 
 /**
@@ -760,6 +800,8 @@ export function computeShapeAutofitSize(
   curW: number,
   curH: number,
   shapeType = 'rect',
+  bold = false,
+  typewriter = false,
 ): { w: number; h: number } {
   let w = Math.max(80, curW);
   let h = Math.max(48, curH);
@@ -767,7 +809,7 @@ export function computeShapeAutofitSize(
 
   const px = Math.round(fontSize * 1.25);
   const lh = Math.max(px * 1.35, 20);
-  const fontCss = buildCssFont(fontSize, false, false, 500);
+  const fontCss = buildCssFont(fontSize, bold, false, 500, typewriter);
   const isEllipse = shapeType === 'ellipse';
   const padY = 20;
 
@@ -815,10 +857,12 @@ export function computeShapeFitToTextAtWidth(
   shapeType = 'rect',
   minW = 72,
   minH = 40,
+  bold = false,
+  typewriter = false,
 ): { w: number; h: number } {
   const px = Math.round(fontSize * 1.25);
   const lh = Math.max(px * 1.35, 20);
-  const fontCss = buildCssFont(fontSize, false, false, 500);
+  const fontCss = buildCssFont(fontSize, bold, false, 500, typewriter);
   const isEllipse = shapeType === 'ellipse';
   const padX = 34;
   const padY = 24;
@@ -893,8 +937,9 @@ export function hitTestHyperlink(
   let localPt: Point;
   let rect: Rect;
   let fontSize: number;
-  let bold = false;
-  let italic = false;
+  const bold = Boolean(item.data.bold);
+  const italic = Boolean(item.data.italic);
+  const typewriter = Boolean(item.data.typewriter);
   let weight: number | undefined;
   let valignCenter = false;
 
@@ -902,8 +947,6 @@ export function hitTestHyperlink(
     localPt = worldToItemLocal(item, worldPt);
     rect = { x: 6, y: 4, w: Math.max(16, item.width - 12), h: Math.max(16, item.height - 8) };
     fontSize = Number(item.data.font_size ?? 18);
-    bold = Boolean(item.data.bold);
-    italic = Boolean(item.data.italic);
   } else if (item.kind === 'sticky') {
     localPt = worldToItemLocal(item, worldPt);
     rect = { x: 14, y: 18, w: Math.max(20, item.width - 28), h: Math.max(20, item.height - 30) };
@@ -938,7 +981,7 @@ export function hitTestHyperlink(
 
   const px = Math.round(fontSize * 1.25);
   const lh = Math.max(px * 1.35, 20);
-  const fontCss = buildCssFont(fontSize, bold, italic, weight);
+  const fontCss = buildCssFont(fontSize, bold, italic, weight, typewriter);
   const align = resolveTextAlign(item);
   const lines = wrapTextLines(text, Math.max(16, rect.w), fontCss, px);
   const totalH = lines.length * lh;

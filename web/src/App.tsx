@@ -21,6 +21,7 @@ import {
   arrangeMindmapLayout,
   computeShapeAutofitSize,
   computeShapeFitToTextAtWidth,
+  computeStickyAutofitHeight,
   computeTextboxAutofitSize,
   computeTextboxWrappedSize,
   connectorZIndex,
@@ -1375,11 +1376,14 @@ export function App() {
                 onChangeFontSize={(val) =>
                   mutateSelected((it) => {
                     const d: Record<string, unknown> = { ...it.data, font_size: val };
+                    const isBold = Boolean(it.data.bold);
+                    const isItalic = Boolean(it.data.italic);
+                    const isTw = Boolean(it.data.typewriter);
                     if (it.kind === 'text') {
                       const txt = String(it.data.text ?? '');
                       const dims = it.data.fixed_width
-                        ? computeTextboxWrappedSize(txt, val, it.width, Boolean(it.data.bold), Boolean(it.data.italic))
-                        : computeTextboxAutofitSize(txt, val, Boolean(it.data.bold), Boolean(it.data.italic));
+                        ? computeTextboxWrappedSize(txt, val, it.width, isBold, isItalic, 48, 34, isTw)
+                        : computeTextboxAutofitSize(txt, val, isBold, isItalic, 64, 34, isTw);
                       return { ...it, width: dims.w, height: dims.h, data: d };
                     }
                     if (it.kind === 'shape' && ['rect', 'ellipse'].includes(String(it.data.shape_type ?? 'rect'))) {
@@ -1387,7 +1391,7 @@ export function App() {
                       const txt = String(it.data.text ?? '');
                       if (txt.trim()) {
                         const stype = String(it.data.shape_type ?? 'rect');
-                        const dims = computeShapeAutofitSize(txt, val, it.width, it.height, stype);
+                        const dims = computeShapeAutofitSize(txt, val, it.width, it.height, stype, isBold, isTw);
                         const cx = it.x + it.width * 0.5;
                         const cy = it.y + it.height * 0.5;
                         d.text_ref_w = dims.w;
@@ -1402,9 +1406,95 @@ export function App() {
                         };
                       }
                     }
+                    if (it.kind === 'sticky') {
+                      const nextH = computeStickyAutofitHeight(
+                        String(it.data.text ?? ''),
+                        val,
+                        it.width,
+                        Math.max(180, it.height),
+                        isBold,
+                        isTw,
+                      );
+                      return { ...it, height: nextH, data: d };
+                    }
                     return { ...it, data: d };
                   }, 'Change Font Size')
                 }
+                onToggleTextStyle={(styleKey) => {
+                  const textTargets = selectedItems.filter(
+                    (i) =>
+                      !i.locked &&
+                      (i.kind === 'text' ||
+                        i.kind === 'sticky' ||
+                        i.kind === 'callout' ||
+                        (i.kind === 'shape' && ['rect', 'ellipse'].includes(String(i.data.shape_type ?? 'rect')))),
+                  );
+                  if (!textTargets.length) return;
+                  const nextVal = !Boolean(textTargets[0].data[styleKey]);
+                  const label =
+                    styleKey === 'bold'
+                      ? 'Toggle Bold'
+                      : styleKey === 'underline'
+                        ? 'Toggle Underline'
+                        : 'Toggle Typewriter';
+                  mutateSelected((it) => {
+                    const isTextBearing =
+                      it.kind === 'text' ||
+                      it.kind === 'sticky' ||
+                      it.kind === 'callout' ||
+                      (it.kind === 'shape' && ['rect', 'ellipse'].includes(String(it.data.shape_type ?? 'rect')));
+                    if (!isTextBearing) return it;
+                    const d: Record<string, unknown> = { ...it.data, [styleKey]: nextVal };
+                    const isBold = Boolean(d.bold);
+                    const isItalic = Boolean(d.italic);
+                    const isTw = Boolean(d.typewriter);
+                    if (styleKey === 'bold' || styleKey === 'typewriter') {
+                      if (it.kind === 'text') {
+                        const txt = String(it.data.text ?? '');
+                        const fs = Number(it.data.font_size ?? 18);
+                        const dims = it.data.fixed_width
+                          ? computeTextboxWrappedSize(txt, fs, it.width, isBold, isItalic, 48, 34, isTw)
+                          : computeTextboxAutofitSize(txt, fs, isBold, isItalic, 64, 34, isTw);
+                        return { ...it, width: dims.w, height: dims.h, data: d };
+                      }
+                      if (it.kind === 'sticky') {
+                        const fs = Number(it.data.font_size ?? 14);
+                        const nextH = computeStickyAutofitHeight(
+                          String(it.data.text ?? ''),
+                          fs,
+                          it.width,
+                          Math.max(180, it.height),
+                          isBold,
+                          isTw,
+                        );
+                        return { ...it, height: nextH, data: d };
+                      }
+                      if (it.kind === 'shape' && ['rect', 'ellipse'].includes(String(it.data.shape_type ?? 'rect'))) {
+                        const txt = String(it.data.text ?? '');
+                        if (txt.trim()) {
+                          const stype = String(it.data.shape_type ?? 'rect');
+                          const fs = Number(it.data.font_size ?? 14);
+                          const dims = it.data.font_size_manual
+                            ? computeShapeFitToTextAtWidth(txt, fs, it.width, stype, 72, 40, isBold, isTw)
+                            : computeShapeAutofitSize(txt, fs, it.width, it.height, stype, isBold, isTw);
+                          const cx = it.x + it.width * 0.5;
+                          const cy = it.y + it.height * 0.5;
+                          d.text_ref_w = dims.w;
+                          d.text_ref_h = dims.h;
+                          return {
+                            ...it,
+                            x: Math.round((cx - dims.w * 0.5) * 10) / 10,
+                            y: Math.round((cy - dims.h * 0.5) * 10) / 10,
+                            width: dims.w,
+                            height: dims.h,
+                            data: d,
+                          };
+                        }
+                      }
+                    }
+                    return { ...it, data: d };
+                  }, label);
+                }}
                 onChangeTextAlign={(align: TextAlignMode) =>
                   mutateSelected((it) => {
                     const d: Record<string, unknown> = { ...it.data, text_align: align };
@@ -1416,9 +1506,12 @@ export function App() {
                   mutateSelected((it) => {
                     const txt = String(it.data.text ?? '');
                     if (!txt.trim()) return it;
+                    const isBold = Boolean(it.data.bold);
+                    const isItalic = Boolean(it.data.italic);
+                    const isTw = Boolean(it.data.typewriter);
                     if (it.kind === 'text') {
                       const fs = Number(it.data.font_size ?? 18);
-                      const dims = computeTextboxAutofitSize(txt, fs, Boolean(it.data.bold), Boolean(it.data.italic));
+                      const dims = computeTextboxAutofitSize(txt, fs, isBold, isItalic, 64, 34, isTw);
                       const d = { ...it.data };
                       delete d.fixed_width;
                       return { ...it, width: dims.w, height: dims.h, data: d };
@@ -1426,7 +1519,7 @@ export function App() {
                     if (it.kind === 'shape' && ['rect', 'ellipse'].includes(String(it.data.shape_type ?? 'rect'))) {
                       const stype = String(it.data.shape_type ?? 'rect');
                       const fs = resolveShapeFontSize(it);
-                      const dims = computeShapeFitToTextAtWidth(txt, fs, it.width, stype);
+                      const dims = computeShapeFitToTextAtWidth(txt, fs, it.width, stype, 72, 40, isBold, isTw);
                       const cx = it.x + it.width * 0.5;
                       const cy = it.y + it.height * 0.5;
                       return {

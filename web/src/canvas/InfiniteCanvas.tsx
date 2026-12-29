@@ -530,9 +530,10 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
           const fs = Number(it.data.font_size ?? 18);
           const bold = Boolean(it.data.bold);
           const italic = Boolean(it.data.italic);
+          const typewriter = Boolean(it.data.typewriter);
           const dims = it.data.fixed_width
-            ? computeTextboxWrappedSize(finalText, fs, it.width, bold, italic)
-            : computeTextboxAutofitSize(finalText, fs, bold, italic);
+            ? computeTextboxWrappedSize(finalText, fs, it.width, bold, italic, 48, 34, typewriter)
+            : computeTextboxAutofitSize(finalText, fs, bold, italic, 64, 34, typewriter);
           updated.width = dims.w;
           updated.height = dims.h;
         } else if (
@@ -542,7 +543,15 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         ) {
           const stype = String(it.data.shape_type ?? 'rect');
           const fs = Number(it.data.font_size ?? 14);
-          const dims = computeShapeAutofitSize(finalText, fs, it.width, it.height, stype);
+          const dims = computeShapeAutofitSize(
+            finalText,
+            fs,
+            it.width,
+            it.height,
+            stype,
+            Boolean(it.data.bold),
+            Boolean(it.data.typewriter),
+          );
           const cx = it.x + it.width * 0.5;
           const cy = it.y + it.height * 0.5;
           updated.width = dims.w;
@@ -576,9 +585,10 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       const fs = Number(item.data.font_size ?? 18);
       const bold = Boolean(item.data.bold);
       const italic = Boolean(item.data.italic);
+      const typewriter = Boolean(item.data.typewriter);
       const dims = item.data.fixed_width
-        ? computeTextboxWrappedSize(newText, fs, item.width, bold, italic)
-        : computeTextboxAutofitSize(newText, fs, bold, italic);
+        ? computeTextboxWrappedSize(newText, fs, item.width, bold, italic, 48, 34, typewriter)
+        : computeTextboxAutofitSize(newText, fs, bold, italic, 64, 34, typewriter);
 
       if (Math.abs(dims.w - item.width) < 1 && Math.abs(dims.h - item.height) < 1) {
         return;
@@ -1757,6 +1767,9 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
             it.width,
             Boolean(it.data.bold),
             Boolean(it.data.italic),
+            48,
+            34,
+            Boolean(it.data.typewriter),
           );
           const newY = mode.handle.includes('t') && !mode.handle.includes('b') ? it.y + it.height - h : it.y;
           return { ...it, y: Math.round(newY * 10) / 10, width: w, height: h, data: { ...it.data, fixed_width: true } };
@@ -1776,7 +1789,16 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
           if (!txt.trim()) return it;
           const stype = String(it.data.shape_type ?? 'rect');
           const fs = Number(it.data.font_size ?? 14);
-          const { w: fitW, h: fitH } = computeShapeFitToTextAtWidth(txt, fs, it.width, stype);
+          const { w: fitW, h: fitH } = computeShapeFitToTextAtWidth(
+            txt,
+            fs,
+            it.width,
+            stype,
+            72,
+            40,
+            Boolean(it.data.bold),
+            Boolean(it.data.typewriter),
+          );
           const newX = mode.handle.includes('l')
             ? it.x + it.width - fitW
             : mode.handle.includes('r')
@@ -2017,8 +2039,10 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     let localRect: Rect;
     let fontSize = 16;
     let color = '#0F172A';
-    let bold = false;
-    let italic = false;
+    const bold = Boolean(item.data.bold);
+    const italic = Boolean(item.data.italic);
+    const underline = Boolean(item.data.underline);
+    const typewriter = Boolean(item.data.typewriter);
     let weight: number | undefined;
     const preset = CANVAS_BACKGROUNDS[doc.background] ?? CANVAS_BACKGROUNDS.dot_grid;
 
@@ -2026,8 +2050,6 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       localRect = { x: item.x + 6, y: item.y + 4, w: Math.max(40, item.width - 12), h: Math.max(24, item.height - 8) };
       fontSize = Number(item.data.font_size ?? 18);
       color = String(item.data.color ?? (preset.isDark ? '#F1F5F9' : '#0F172A'));
-      bold = Boolean(item.data.bold);
-      italic = Boolean(item.data.italic);
     } else if (item.kind === 'sticky') {
       localRect = { x: item.x + 14, y: item.y + 18, w: Math.max(40, item.width - 28), h: Math.max(30, item.height - 30) };
       fontSize = Number(item.data.font_size ?? 14);
@@ -2059,9 +2081,10 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       top: tl.y,
       width: Math.max(48, br.x - tl.x + (fixedWrap ? 2 : 24)),
       height: Math.max(28, br.y - tl.y + 10),
-      font: buildCssFont(screenFontPx / 1.25, bold, italic, weight),
+      font: buildCssFont(screenFontPx / 1.25, bold, italic, weight, typewriter),
       fontSize: `${screenFontPx}px`,
       lineHeight: `${Math.max(screenFontPx * 1.35, 16)}px`,
+      textDecoration: underline ? 'underline' : 'none',
       color,
       textAlign: resolveTextAlign(item),
       whiteSpace: (fixedWrap ? 'pre-wrap' : 'pre') as 'pre-wrap' | 'pre',

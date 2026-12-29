@@ -336,6 +336,42 @@ def make_tool_icon(name: str, dark_mode: bool = False, size: int = 24, color_ove
         p.drawLine(QPointF(20.0, 4.0), QPointF(20.0, 20.0))
         p.drawRoundedRect(QRectF(6.8, 6.2, 10.4, 4.2), 1.4, 1.4)
         p.drawRoundedRect(QRectF(6.8, 13.6, 10.4, 4.2), 1.4, 1.4)
+    elif name == "text_bold":
+        # Crisp geometric Bold "B"
+        bpen = QPen(fg, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        p.setPen(bpen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        path = QPainterPath()
+        path.moveTo(7.2, 5.2)
+        path.lineTo(13.2, 5.2)
+        path.cubicTo(16.6, 5.2, 16.6, 11.4, 13.0, 11.4)
+        path.lineTo(7.2, 11.4)
+        path.moveTo(7.2, 5.2)
+        path.lineTo(7.2, 18.8)
+        path.lineTo(14.0, 18.8)
+        path.cubicTo(17.8, 18.8, 17.8, 11.4, 13.6, 11.4)
+        p.drawPath(path)
+    elif name == "text_underline":
+        # Crisp "U" with horizontal underline bar
+        path = QPainterPath()
+        path.moveTo(7.2, 5.0)
+        path.lineTo(7.2, 11.8)
+        path.cubicTo(7.2, 16.2, 16.8, 16.2, 16.8, 11.8)
+        path.lineTo(16.8, 5.0)
+        p.drawPath(path)
+        p.drawLine(QPointF(5.5, 19.2), QPointF(18.5, 19.2))
+    elif name == "text_typewriter":
+        # Iconic mini typewriter (paper with lines + carriage + body + keys)
+        p.drawRoundedRect(QRectF(7.2, 3.6, 9.6, 7.0), 1.0, 1.0)
+        p.drawLine(QPointF(9.4, 6.2), QPointF(14.6, 6.2))
+        p.drawLine(QPointF(9.4, 8.6), QPointF(13.2, 8.6))
+        p.drawRoundedRect(QRectF(3.8, 10.6, 16.4, 9.4), 2.2, 2.2)
+        # Compact key dots
+        p.setBrush(fg)
+        p.setPen(Qt.PenStyle.NoPen)
+        for kx in (7.4, 10.5, 13.6, 16.6):
+            p.drawEllipse(QPointF(kx, 14.0), 0.9, 0.9)
+        p.drawRoundedRect(QRectF(8.6, 16.6, 6.8, 1.5), 0.7, 0.7)
     else:
         p.drawEllipse(QPointF(12, 12), 6, 6)
 
