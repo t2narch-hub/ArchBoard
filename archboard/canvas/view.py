@@ -76,6 +76,7 @@ class InfiniteCanvasView(QGraphicsView):
     zoom_changed = Signal(float)
     tool_changed = Signal(str)
     pdf_files_dropped = Signal(list, QPointF)  # list[Path], scene_pos
+    inline_style_changed = Signal(bool, bool, bool)  # (bold, underline, typewriter)
 
     MIN_ZOOM = 0.05
     MAX_ZOOM = 12.0
@@ -1143,13 +1144,33 @@ class InfiniteCanvasView(QGraphicsView):
             cursor = editor.textCursor()
             cursor.clearSelection()
             editor.setTextCursor(cursor)
-        editor.textChanged.connect(self._on_inline_text_changed)
-        editor.installEventFilter(self)
 
         self._inline_editor = editor
         self._reposition_inline_editor()
+
+        # Apply existing partial inline runs AFTER base font is configured
+        from archboard.canvas.items import apply_text_runs_to_qtextdocument
+
+        base_weight = QFont.Weight.Medium if item.model.kind in ("shape", "callout") else QFont.Weight.Normal
+        apply_text_runs_to_qtextdocument(
+            editor.document(),
+            item.model.data.get("text_runs"),
+            base_weight=base_weight,
+            base_bold=bool(item.model.data.get("bold", False)),
+            base_underline=bool(item.model.data.get("underline", False)),
+            base_typewriter=bool(item.model.data.get("typewriter", False)),
+        )
+        # Keep cursor cleanly at end or select-all matching previous UX
+        if initial_text:
+            editor.selectAll()
+        editor.textChanged.connect(self._on_inline_text_changed)
+        editor.selectionChanged.connect(self._emit_inline_style_state)
+        editor.cursorPositionChanged.connect(self._emit_inline_style_state)
+        editor.installEventFilter(self)
+
         editor.show()
         editor.setFocus(Qt.FocusReason.MouseFocusReason)
+        self._emit_inline_style_state()
 
     def _reposition_inline_editor(self) -> None:
         editor = self._inline_editor
@@ -1209,6 +1230,107 @@ class InfiniteCanvasView(QGraphicsView):
             editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
             editor.setFont(_scaled_editor_font(font_for_item(item.model), 10.0))
 
+    def _sync_inline_runs_to_model(self) -> None:
+        editor = self._inline_editor
+        item = self._inline_item
+        if editor is None or item is None:
+            return
+        from archboard.canvas.items import extract_text_runs_from_qtextdocument
+
+        runs = extract_text_runs_from_qtextdocument(
+            editor.document(),
+            base_bold=bool(item.model.data.get("bold", False)),
+            base_underline=bool(item.model.data.get("underline", False)),
+            base_typewriter=bool(item.model.data.get("typewriter", False)),
+        )
+        if runs:
+            item.model.data["text_runs"] = runs
+        else:
+            item.model.data.pop("text_runs", None)
+
+    def inline_selection_style_state(self) -> tuple[bool, bool, bool] | None:
+        """Return (bold, underline, typewriter) at the active inline editor cursor/selection."""
+        editor = self._inline_editor
+        item = self._inline_item
+        if editor is None or item is None:
+            return None
+        from PySide6.QtGui import QTextCharFormat, QTextCursor
+        from archboard.canvas.items import resolve_typewriter_font_family
+
+        cur = editor.textCursor()
+        if cur.hasSelection():
+            probe = QTextCursor(editor.document())
+            probe.setPosition(min(cur.selectionStart() + 1, cur.selectionEnd()))
+            cf = probe.charFormat()
+        else:
+            cf = cur.charFormat()
+
+        base_bold = bool(item.model.data.get("bold", False))
+        base_ul = bool(item.model.data.get("underline", False))
+        base_tw = bool(item.model.data.get("typewriter", False))
+        tw_names = {resolve_typewriter_font_family().lower(), "american typewriter", "aleo", "courier new"}
+
+        is_bold = (
+            cf.fontWeight() >= int(QFont.Weight.DemiBold)
+            if cf.hasProperty(QTextCharFormat.Property.FontWeight)
+            else base_bold
+        )
+        is_ul = (
+            bool(cf.fontUnderline())
+            if (
+                cf.hasProperty(QTextCharFormat.Property.TextUnderlineStyle)
+                or cf.hasProperty(QTextCharFormat.Property.FontUnderline)
+            )
+            else base_ul
+        )
+        if cf.hasProperty(QTextCharFormat.Property.FontFamilies):
+            fams = cf.fontFamilies() or []
+            is_tw = (str(fams[0]).lower() in tw_names) if fams else base_tw
+        elif cf.hasProperty(QTextCharFormat.Property.FontFamily):
+            is_tw = str(cf.fontFamily()).lower() in tw_names
+        else:
+            is_tw = base_tw
+        return (is_bold, is_ul, is_tw)
+
+    def _emit_inline_style_state(self) -> None:
+        st = self.inline_selection_style_state()
+        if st is not None:
+            self.inline_style_changed.emit(st[0], st[1], st[2])
+
+    def apply_inline_text_style(self, style_key: str) -> bool:
+        """Toggle Bold, Underline, or Typewriter on the highlighted text range inside the inline editor."""
+        editor = self._inline_editor
+        item = self._inline_item
+        if editor is None or item is None or style_key not in ("bold", "underline", "typewriter"):
+            return False
+        cur = editor.textCursor()
+        if not cur.hasSelection():
+            return False
+
+        from PySide6.QtGui import QTextCharFormat
+        from archboard.canvas.items import resolve_typewriter_font_family
+
+        st = self.inline_selection_style_state() or (False, False, False)
+        cur_val = {"bold": st[0], "underline": st[1], "typewriter": st[2]}[style_key]
+        new_val = not cur_val
+        base_weight = QFont.Weight.Medium if item.model.kind in ("shape", "callout") else QFont.Weight.Normal
+
+        fmt = QTextCharFormat()
+        if style_key == "bold":
+            fmt.setFontWeight(QFont.Weight.Bold if new_val else base_weight)
+        elif style_key == "underline":
+            fmt.setFontUnderline(new_val)
+        elif style_key == "typewriter":
+            fmt.setFontFamilies([resolve_typewriter_font_family()] if new_val else ["Segoe UI"])
+
+        cur.mergeCharFormat(fmt)
+        editor.setTextCursor(cur)
+        self._sync_inline_runs_to_model()
+        self._on_inline_text_changed()
+        self._emit_inline_style_state()
+        editor.setFocus(Qt.FocusReason.MouseFocusReason)
+        return True
+
     def _on_inline_text_changed(self) -> None:
         editor = self._inline_editor
         item = self._inline_item
@@ -1216,8 +1338,10 @@ class InfiniteCanvasView(QGraphicsView):
             return
         text = editor.toPlainText()
         item.model.data["text"] = text
-        is_bold = bool(item.model.data.get("bold", False))
-        is_tw = bool(item.model.data.get("typewriter", False))
+        self._sync_inline_runs_to_model()
+        runs = item.model.data.get("text_runs") or []
+        is_bold = bool(item.model.data.get("bold", False)) or any(bool(r.get("bold")) for r in runs)
+        is_tw = bool(item.model.data.get("typewriter", False)) or any(bool(r.get("typewriter")) for r in runs)
 
         if isinstance(item, TextBoxItem):
             # Preserve scaled wrap width if manually resized; otherwise auto-expand anchored at top-left
@@ -1278,6 +1402,13 @@ class InfiniteCanvasView(QGraphicsView):
         editor = getattr(self, "_inline_editor", None)
         if editor is not None and obj is editor:
             if event.type() == QEvent.Type.KeyPress:
+                if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                    if event.key() == Qt.Key.Key_B:
+                        self.apply_inline_text_style("bold")
+                        return True
+                    if event.key() == Qt.Key.Key_U:
+                        self.apply_inline_text_style("underline")
+                        return True
                 if event.key() == Qt.Key.Key_Escape:
                     self.commit_inline_text_edit(cancel=False)
                     return True
@@ -1303,6 +1434,8 @@ class InfiniteCanvasView(QGraphicsView):
         is_new = self._inline_is_new
         if editor is None or item is None:
             return
+        self._sync_inline_runs_to_model()
+        final_runs = copy.deepcopy(item.model.data.get("text_runs"))
         self._inline_editor = None
         self._inline_item = None
         self._inline_before = None
@@ -1311,6 +1444,8 @@ class InfiniteCanvasView(QGraphicsView):
         try:
             editor.removeEventFilter(self)
             editor.textChanged.disconnect(self._on_inline_text_changed)
+            editor.selectionChanged.disconnect(self._emit_inline_style_state)
+            editor.cursorPositionChanged.disconnect(self._emit_inline_style_state)
         except Exception:
             pass
         final_text = editor.toPlainText()
@@ -1341,6 +1476,10 @@ class InfiniteCanvasView(QGraphicsView):
             return
 
         item.model.data["text"] = final_text
+        if final_runs:
+            item.model.data["text_runs"] = final_runs
+        else:
+            item.model.data.pop("text_runs", None)
         if isinstance(item, TextBoxItem):
             if item.model.data.get("fixed_width"):
                 fit_w, fit_h = compute_textbox_wrapped_size(final_text, item._text_font(), float(item.model.width))

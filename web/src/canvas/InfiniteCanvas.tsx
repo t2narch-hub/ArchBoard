@@ -37,14 +37,27 @@ import {
   findNearestConnectPort,
   hitTestHyperlink,
   hitTestItem,
+  InlineStyleKey,
+  TextStyleRun,
+  computeStickyAutofitHeight,
   itemBoundingRect,
+  normalizeTextRuns,
   normalizeUrl,
   rectsIntersect,
   resolveShapeFontSize,
+  resolveStyleAtRange,
   resolveTextAlign,
   simplifyPoints,
   splitStrokeByEraser,
+  toggleRangeInTextRuns,
 } from '../core/geometry';
+import {
+  extractTextAndRunsFromElement,
+  getSelectionCharRange,
+  renderTextRunsToElement,
+  selectAllInElement,
+  setSelectionCharRange,
+} from './richInlineDom';
 import { getAsset, ingestAssetBlob } from '../core/storage';
 import {
   RenderViewport,
@@ -65,6 +78,7 @@ export interface InfiniteCanvasHandle {
   insertImageFiles: (files: FileList | File[], worldDropPt?: Point) => Promise<void>;
   captureThumbnail: () => string;
   exportPngDataUrl: () => string;
+  applyInlineTextStyle: (styleKey: InlineStyleKey) => boolean;
 }
 
 interface InfiniteCanvasProps {
@@ -82,6 +96,7 @@ interface InfiniteCanvasProps {
   onZoomChanged?: (zoom: number) => void;
   onStatusToast?: (msg: string) => void;
   onInlineEditingChange?: (editing: boolean) => void;
+  onInlineStyleStateChange?: (state: { bold: boolean; underline: boolean; typewriter: boolean } | null) => void;
 }
 
 type InteractionMode =
@@ -140,6 +155,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     onZoomChanged,
     onStatusToast,
     onInlineEditingChange,
+    onInlineStyleStateChange,
   },
   ref,
 ) {
@@ -169,12 +185,13 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
   const [eraserCursor, setEraserCursor] = useState<{ worldPt: Point; radius: number } | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
 
-  // Direct On-Canvas Inline Text Editing state (uncontrolled DOM textarea + synchronous ref guard
-  // so Vietnamese IME/UniKey/Telex never jumps or double-commits on blur + pointerDown)
+  // Direct On-Canvas Rich Inline Text Editing state (uncontrolled contentEditable div + synchronous ref guard
+  // so Vietnamese IME/UniKey/Telex never jumps while supporting per-selection Bold, Underline, and Typewriter)
   const [inlineEdit, setInlineEdit] = useState<{
     sessionId: number;
     itemId: string;
     initialText: string;
+    initialRuns: TextStyleRun[];
     isNew: boolean;
     beforeDoc: BoardDocument;
   } | null>(null);
@@ -182,11 +199,12 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     sessionId: number;
     itemId: string;
     text: string;
+    runs: TextStyleRun[];
     isNew: boolean;
     beforeDoc: BoardDocument;
   } | null>(null);
   const inlineSessionCounterRef = useRef(0);
-  const inlineTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const inlineEditorRef = useRef<HTMLDivElement | null>(null);
 
   const docRef = useRef(doc);
   docRef.current = doc;
@@ -198,6 +216,8 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
   selectedIdsRef.current = selectedIds;
   const onInlineEditingChangeRef = useRef(onInlineEditingChange);
   onInlineEditingChangeRef.current = onInlineEditingChange;
+  const onInlineStyleStateChangeRef = useRef(onInlineStyleStateChange);
+  onInlineStyleStateChangeRef.current = onInlineStyleStateChange;
   const interactionRef = useRef<InteractionMode>({ type: 'idle' });
   const stickyIdxRef = useRef(0);
   const [imgTick, setImgTick] = useState(0);
@@ -217,6 +237,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       inlineEditRef.current = null;
       setInlineEdit(null);
       onInlineEditingChangeRef.current?.(false);
+      onInlineStyleStateChangeRef.current?.(null);
     }
   }, [doc.board_id, doc.viewport, onZoomChanged]);
 
@@ -225,6 +246,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     return () => {
       inlineEditRef.current = null;
       onInlineEditingChangeRef.current?.(false);
+      onInlineStyleStateChangeRef.current?.(null);
     };
   }, []);
 
@@ -484,22 +506,202 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         );
         return canvas.toDataURL('image/png');
       },
+      applyInlineTextStyle: (styleKey: InlineStyleKey) => {
+        return applyInlineTextStyleRef.current(styleKey);
+      },
     }),
     [insertImageFiles, updateViewport],
   );
+
+  const getItemBaseStyle = useCallback((item: BoardItem) => {
+    return {
+      bold: Boolean(item.data.bold),
+      underline: Boolean(item.data.underline),
+      typewriter: Boolean(item.data.typewriter),
+      baseWeight: item.kind === 'shape' || item.kind === 'callout' ? 500 : 400,
+    };
+  }, []);
+
+  const syncInlineStyleButtons = useCallback(() => {
+    const active = inlineEditRef.current;
+    const el = inlineEditorRef.current;
+    if (!active || !el) return;
+    const item = docRef.current.items.find((i) => i.id === active.itemId);
+    if (!item) return;
+    const base = getItemBaseStyle(item);
+    const { text, runs } = extractTextAndRunsFromElement(el, base);
+    active.text = text;
+    active.runs = runs;
+    const selRange = getSelectionCharRange(el);
+    if (!selRange) return;
+    const st = resolveStyleAtRange(
+      runs,
+      text.length,
+      selRange.start,
+      selRange.end,
+      base.bold,
+      base.underline,
+      base.typewriter,
+    );
+    onInlineStyleStateChangeRef.current?.(st);
+  }, [getItemBaseStyle]);
+
+  // Listen for selection changes inside the rich inline editor so B / U / T highlights stay live
+  useEffect(() => {
+    if (!inlineEdit) return;
+    const onSelChange = () => {
+      const el = inlineEditorRef.current;
+      if (!el) return;
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+        syncInlineStyleButtons();
+      }
+    };
+    document.addEventListener('selectionchange', onSelChange);
+    return () => document.removeEventListener('selectionchange', onSelChange);
+  }, [inlineEdit, syncInlineStyleButtons]);
+
+  // Live resize of TextBox/Sticky while typing inline (uncontrolled contentEditable -> IME-safe!)
+  const handleInlineDomSync = useCallback(() => {
+    const active = inlineEditRef.current;
+    const el = inlineEditorRef.current;
+    if (!active || !el) return;
+    const curDoc = docRef.current;
+    const item = curDoc.items.find((it) => it.id === active.itemId);
+    if (!item) return;
+
+    const base = getItemBaseStyle(item);
+    const { text: newText, runs: newRuns } = extractTextAndRunsFromElement(el, base);
+    active.text = newText;
+    active.runs = newRuns;
+
+    const hasBoldRun = base.bold || newRuns.some((r) => r.bold === true);
+    const hasTwRun = base.typewriter || newRuns.some((r) => r.typewriter === true);
+
+    if (item.kind === 'text') {
+      const fs = Number(item.data.font_size ?? 18);
+      const italic = Boolean(item.data.italic);
+      const dims = item.data.fixed_width
+        ? computeTextboxWrappedSize(newText, fs, item.width, hasBoldRun, italic, 48, 34, hasTwRun)
+        : computeTextboxAutofitSize(newText, fs, hasBoldRun, italic, 64, 34, hasTwRun);
+
+      if (Math.abs(dims.w - item.width) >= 1 || Math.abs(dims.h - item.height) >= 1) {
+        const nextItems = curDoc.items.map((it) => {
+          if (it.id !== active.itemId) return it;
+          const d: Record<string, unknown> = { ...it.data, text: newText };
+          if (newRuns.length) d.text_runs = newRuns;
+          else delete d.text_runs;
+          return { ...it, width: dims.w, height: dims.h, data: d };
+        });
+        const nextDoc: BoardDocument = {
+          ...curDoc,
+          items: updateAttachedConnectors(nextItems, new Set([active.itemId])),
+        };
+        docRef.current = nextDoc;
+        onLiveDocChange(nextDoc);
+      }
+    } else if (item.kind === 'sticky') {
+      const fs = Number(item.data.font_size ?? 14);
+      const nextH = computeStickyAutofitHeight(newText, fs, item.width, Math.max(180, item.height), hasBoldRun, hasTwRun);
+      if (nextH > item.height + 1) {
+        const nextItems = curDoc.items.map((it) =>
+          it.id === active.itemId ? { ...it, height: nextH, data: { ...it.data, text: newText } } : it,
+        );
+        const nextDoc: BoardDocument = {
+          ...curDoc,
+          items: updateAttachedConnectors(nextItems, new Set([active.itemId])),
+        };
+        docRef.current = nextDoc;
+        onLiveDocChange(nextDoc);
+      }
+    }
+  }, [getItemBaseStyle, onLiveDocChange]);
+
+  const applyInlineTextStyle = useCallback(
+    (styleKey: InlineStyleKey): boolean => {
+      const active = inlineEditRef.current;
+      const el = inlineEditorRef.current;
+      if (!active || !el) return false;
+      const selRange = getSelectionCharRange(el);
+      if (!selRange || selRange.end <= selRange.start) return false;
+
+      const curDoc = docRef.current;
+      const item = curDoc.items.find((i) => i.id === active.itemId);
+      if (!item) return false;
+
+      const base = getItemBaseStyle(item);
+      const { text, runs } = extractTextAndRunsFromElement(el, base);
+      const { runs: nextRuns } = toggleRangeInTextRuns(
+        runs,
+        text.length,
+        selRange.start,
+        selRange.end,
+        styleKey,
+        base.bold,
+        base.underline,
+        base.typewriter,
+      );
+
+      active.text = text;
+      active.runs = nextRuns;
+
+      // Re-render spans cleanly and restore the exact highlighted selection!
+      renderTextRunsToElement(el, text, nextRuns, base);
+      el.focus();
+      setSelectionCharRange(el, selRange.start, selRange.end);
+
+      // Update live item runs + auto-resize if needed
+      const nextItems = curDoc.items.map((it) => {
+        if (it.id !== active.itemId) return it;
+        const d: Record<string, unknown> = { ...it.data, text };
+        if (nextRuns.length) d.text_runs = nextRuns;
+        else delete d.text_runs;
+        return { ...it, data: d };
+      });
+      const nextDoc: BoardDocument = { ...curDoc, items: nextItems };
+      docRef.current = nextDoc;
+      onLiveDocChange(nextDoc);
+      handleInlineDomSync();
+
+      const st = resolveStyleAtRange(
+        nextRuns,
+        text.length,
+        selRange.start,
+        selRange.end,
+        base.bold,
+        base.underline,
+        base.typewriter,
+      );
+      onInlineStyleStateChangeRef.current?.(st);
+      return true;
+    },
+    [getItemBaseStyle, handleInlineDomSync, onLiveDocChange],
+  );
+  const applyInlineTextStyleRef = useRef(applyInlineTextStyle);
+  applyInlineTextStyleRef.current = applyInlineTextStyle;
 
   // Commit inline text edit cleanly (guarded by inlineEditRef to prevent double-commit on pointerDown + blur)
   const commitInlineEdit = useCallback(
     (cancel = false) => {
       const active = inlineEditRef.current;
       if (!active) return;
-      const domValue = inlineTextareaRef.current ? inlineTextareaRef.current.value : active.text;
-      const finalText = domValue;
+
+      const curDocBefore = docRef.current;
+      const curItem = curDocBefore.items.find((i) => i.id === active.itemId);
+      const el = inlineEditorRef.current;
+      let finalText = active.text;
+      let finalRuns = active.runs;
+      if (el && curItem) {
+        const extracted = extractTextAndRunsFromElement(el, getItemBaseStyle(curItem));
+        finalText = extracted.text;
+        finalRuns = extracted.runs;
+      }
 
       // Clear ref & notify parent synchronously BEFORE React re-renders so blur/pointerDown never double-fires
       inlineEditRef.current = null;
       setInlineEdit(null);
       onInlineEditingChangeRef.current?.(false);
+      onInlineStyleStateChangeRef.current?.(null);
 
       if (cancel) {
         docRef.current = active.beforeDoc;
@@ -521,21 +723,39 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
 
       const nextItems = curDoc.items.map((it) => {
         if (it.id !== active.itemId) return it;
+        const base = getItemBaseStyle(it);
+        const normRuns = normalizeTextRuns(finalRuns, finalText.length, base.bold, base.underline, base.typewriter);
+        const nextData: Record<string, unknown> = { ...it.data, text: finalText };
+        if (normRuns.length > 0) {
+          nextData.text_runs = normRuns;
+        } else {
+          delete nextData.text_runs;
+        }
         const updated: BoardItem = {
           ...it,
           updated_at: utcNowIso(),
-          data: { ...it.data, text: finalText },
+          data: nextData,
         };
+        const hasBold = base.bold || normRuns.some((r) => r.bold === true);
+        const hasTw = base.typewriter || normRuns.some((r) => r.typewriter === true);
         if (it.kind === 'text') {
           const fs = Number(it.data.font_size ?? 18);
-          const bold = Boolean(it.data.bold);
           const italic = Boolean(it.data.italic);
-          const typewriter = Boolean(it.data.typewriter);
           const dims = it.data.fixed_width
-            ? computeTextboxWrappedSize(finalText, fs, it.width, bold, italic, 48, 34, typewriter)
-            : computeTextboxAutofitSize(finalText, fs, bold, italic, 64, 34, typewriter);
+            ? computeTextboxWrappedSize(finalText, fs, it.width, hasBold, italic, 48, 34, hasTw)
+            : computeTextboxAutofitSize(finalText, fs, hasBold, italic, 64, 34, hasTw);
           updated.width = dims.w;
           updated.height = dims.h;
+        } else if (it.kind === 'sticky') {
+          const fs = Number(it.data.font_size ?? 14);
+          updated.height = computeStickyAutofitHeight(
+            finalText,
+            fs,
+            it.width,
+            Math.max(180, it.height),
+            hasBold,
+            hasTw,
+          );
         } else if (
           it.kind === 'shape' &&
           ['rect', 'ellipse'].includes(String(it.data.shape_type ?? 'rect')) &&
@@ -543,15 +763,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         ) {
           const stype = String(it.data.shape_type ?? 'rect');
           const fs = Number(it.data.font_size ?? 14);
-          const dims = computeShapeAutofitSize(
-            finalText,
-            fs,
-            it.width,
-            it.height,
-            stype,
-            Boolean(it.data.bold),
-            Boolean(it.data.typewriter),
-          );
+          const dims = computeShapeAutofitSize(finalText, fs, it.width, it.height, stype, hasBold, hasTw);
           const cx = it.x + it.width * 0.5;
           const cy = it.y + it.height * 0.5;
           updated.width = dims.w;
@@ -568,42 +780,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       docRef.current = nextDoc;
       onCommitDoc(nextDoc, 'Edit Text');
     },
-    [onCommitDoc, onLiveDocChange, onSelectionChange],
-  );
-
-  // Live resize of TextBox while typing inline (does NOT feed controlled value back into textarea -> IME-safe!)
-  const handleInlineTextInput = useCallback(
-    (newText: string) => {
-      const active = inlineEditRef.current;
-      if (!active) return;
-      active.text = newText;
-
-      const curDoc = docRef.current;
-      const item = curDoc.items.find((it) => it.id === active.itemId);
-      if (!item || item.kind !== 'text') return;
-
-      const fs = Number(item.data.font_size ?? 18);
-      const bold = Boolean(item.data.bold);
-      const italic = Boolean(item.data.italic);
-      const typewriter = Boolean(item.data.typewriter);
-      const dims = item.data.fixed_width
-        ? computeTextboxWrappedSize(newText, fs, item.width, bold, italic, 48, 34, typewriter)
-        : computeTextboxAutofitSize(newText, fs, bold, italic, 64, 34, typewriter);
-
-      if (Math.abs(dims.w - item.width) < 1 && Math.abs(dims.h - item.height) < 1) {
-        return;
-      }
-
-      const nextItems = curDoc.items.map((it) =>
-        it.id === active.itemId
-          ? { ...it, width: dims.w, height: dims.h, data: { ...it.data, text: newText } }
-          : it,
-      );
-      const nextDoc: BoardDocument = { ...curDoc, items: updateAttachedConnectors(nextItems, new Set([active.itemId])) };
-      docRef.current = nextDoc;
-      onLiveDocChange(nextDoc);
-    },
-    [onLiveDocChange],
+    [getItemBaseStyle, onCommitDoc, onLiveDocChange, onSelectionChange],
   );
 
   const startInlineEdit = useCallback(
@@ -622,12 +799,21 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         commitInlineEdit(false);
       }
       const initialText = String(item.data.text ?? '');
+      const base = getItemBaseStyle(item);
+      const initialRuns = normalizeTextRuns(
+        item.data.text_runs,
+        initialText.length,
+        base.bold,
+        base.underline,
+        base.typewriter,
+      );
       const sessionId = ++inlineSessionCounterRef.current;
       const beforeDoc = beforeDocOverride ?? structuredClone(docRef.current);
       inlineEditRef.current = {
         sessionId,
         itemId: item.id,
         text: initialText,
+        runs: initialRuns,
         isNew,
         beforeDoc,
       };
@@ -636,18 +822,32 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         sessionId,
         itemId: item.id,
         initialText,
+        initialRuns,
         isNew,
         beforeDoc,
       });
       setTimeout(() => {
-        const ta = inlineTextareaRef.current;
-        if (ta && inlineEditRef.current?.sessionId === sessionId) {
-          ta.focus();
-          if (!isNew && ta.value) ta.select();
+        const el = inlineEditorRef.current;
+        if (el && inlineEditRef.current?.sessionId === sessionId) {
+          renderTextRunsToElement(el, initialText, initialRuns, base);
+          el.focus();
+          if (!isNew && initialText) {
+            selectAllInElement(el);
+          }
+          const st = resolveStyleAtRange(
+            initialRuns,
+            initialText.length,
+            0,
+            initialText.length,
+            base.bold,
+            base.underline,
+            base.typewriter,
+          );
+          onInlineStyleStateChangeRef.current?.(st);
         }
       }, 10);
     },
-    [commitInlineEdit],
+    [commitInlineEdit, getItemBaseStyle],
   );
 
   // Spacebar pan + Paste Screenshot (Ctrl+V) global handlers
@@ -2141,15 +2341,48 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       )}
 
       {inlineEdit && inlineOverlayStyle && (
-        <textarea
+        <div
           key={`${inlineEdit.itemId}-${inlineEdit.sessionId}`}
-          ref={inlineTextareaRef}
+          ref={inlineEditorRef}
           className="inline-canvas-editor"
-          defaultValue={inlineEdit.initialText}
-          onInput={(e) => handleInlineTextInput(e.currentTarget.value)}
-          onCompositionEnd={(e) => handleInlineTextInput(e.currentTarget.value)}
+          contentEditable
+          suppressContentEditableWarning
+          role="textbox"
+          aria-multiline="true"
+          onInput={() => handleInlineDomSync()}
+          onCompositionEnd={() => handleInlineDomSync()}
+          onKeyUp={() => syncInlineStyleButtons()}
+          onMouseUp={() => syncInlineStyleButtons()}
+          onPaste={(e) => {
+            // Paste clean plain text without external HTML font/color soup
+            e.preventDefault();
+            const plain = e.clipboardData.getData('text/plain');
+            if (!plain) return;
+            const sel = window.getSelection();
+            if (sel && sel.rangeCount > 0) {
+              const range = sel.getRangeAt(0);
+              range.deleteContents();
+              const tn = document.createTextNode(plain);
+              range.insertNode(tn);
+              range.setStartAfter(tn);
+              range.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(range);
+            }
+            handleInlineDomSync();
+          }}
           onBlur={() => commitInlineEdit(false)}
           onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+              e.preventDefault();
+              applyInlineTextStyle('bold');
+              return;
+            }
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'u') {
+              e.preventDefault();
+              applyInlineTextStyle('underline');
+              return;
+            }
             if (e.key === 'Escape') {
               e.preventDefault();
               commitInlineEdit(false);
@@ -2163,15 +2396,14 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
             top: inlineOverlayStyle.top,
             width: inlineOverlayStyle.width,
             height: inlineOverlayStyle.height,
+            font: inlineOverlayStyle.font,
             fontSize: inlineOverlayStyle.fontSize,
             lineHeight: inlineOverlayStyle.lineHeight,
+            textDecoration: inlineOverlayStyle.textDecoration,
             color: inlineOverlayStyle.color,
             textAlign: inlineOverlayStyle.textAlign,
             whiteSpace: inlineOverlayStyle.whiteSpace,
           }}
-          autoComplete="off"
-          autoCorrect="off"
-          autoCapitalize="off"
           spellCheck={false}
         />
       )}

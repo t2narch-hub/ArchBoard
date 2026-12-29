@@ -558,7 +558,7 @@ function getMeasureCtx(): CanvasRenderingContext2D | null {
 
 export const DEFAULT_FONT_FAMILY = '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif';
 export const TYPEWRITER_FONT_FAMILY =
-  '"Courier New", "Courier Prime", "Liberation Mono", "Consolas", ui-monospace, monospace';
+  '"American Typewriter", "Aleo", "Courier New", Georgia, serif';
 
 export function buildCssFont(
   fontSize: number,
@@ -582,8 +582,377 @@ export function measureTextWidth(text: string, fontCss: string, fallbackPx = 18)
     return ctx.measureText(text).width;
   }
   // Fallback in non-DOM test environments (vitest node)
-  const factor = fontCss.includes('Courier New') ? 0.64 : fontCss.includes(' 700 ') ? 0.6 : 0.56;
+  const factor =
+    fontCss.includes('American Typewriter') || fontCss.includes('Aleo') || fontCss.includes('Courier New')
+      ? 0.62
+      : fontCss.includes(' 700 ')
+        ? 0.6
+        : 0.56;
   return text.length * fallbackPx * factor;
+}
+
+export interface TextStyleRun {
+  start: number;
+  end: number;
+  bold?: boolean;
+  underline?: boolean;
+  typewriter?: boolean;
+}
+
+export type InlineStyleKey = 'bold' | 'underline' | 'typewriter';
+
+/**
+ * Normalize inline formatting runs into sorted, non-overlapping minimal offset ranges
+ * matching Desktop `normalize_text_runs` 1-to-1 for lossless 2-way Google Drive sync.
+ */
+export function normalizeTextRuns(
+  rawRuns: unknown,
+  textLen: number,
+  baseBold = false,
+  baseUnderline = false,
+  baseTypewriter = false,
+): TextStyleRun[] {
+  if (!Array.isArray(rawRuns) || textLen <= 0) return [];
+
+  const parsed: Array<{ s: number; e: number; bold?: boolean; underline?: boolean; typewriter?: boolean }> = [];
+  const bounds = new Set<number>([0, textLen]);
+
+  for (const item of rawRuns) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    const s = Math.max(0, Math.min(textLen, Math.floor(Number(r.start ?? 0))));
+    const e = Math.max(0, Math.min(textLen, Math.floor(Number(r.end ?? 0))));
+    if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s) continue;
+    const entry: { s: number; e: number; bold?: boolean; underline?: boolean; typewriter?: boolean } = { s, e };
+    let hasAny = false;
+    if (typeof r.bold === 'boolean') {
+      entry.bold = r.bold;
+      hasAny = true;
+    }
+    if (typeof r.underline === 'boolean') {
+      entry.underline = r.underline;
+      hasAny = true;
+    }
+    if (typeof r.typewriter === 'boolean') {
+      entry.typewriter = r.typewriter;
+      hasAny = true;
+    }
+    if (!hasAny) continue;
+    parsed.push(entry);
+    bounds.add(s);
+    bounds.add(e);
+  }
+
+  if (!parsed.length) return [];
+  const pts = Array.from(bounds).sort((a, b) => a - b);
+  const out: TextStyleRun[] = [];
+
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    if (b <= a) continue;
+    let effB = baseBold;
+    let effU = baseUnderline;
+    let effT = baseTypewriter;
+    for (const p of parsed) {
+      if (p.s <= a && b <= p.e) {
+        if (p.bold !== undefined) effB = p.bold;
+        if (p.underline !== undefined) effU = p.underline;
+        if (p.typewriter !== undefined) effT = p.typewriter;
+      }
+    }
+    const diff: TextStyleRun = { start: a, end: b };
+    let changed = false;
+    if (effB !== baseBold) {
+      diff.bold = effB;
+      changed = true;
+    }
+    if (effU !== baseUnderline) {
+      diff.underline = effU;
+      changed = true;
+    }
+    if (effT !== baseTypewriter) {
+      diff.typewriter = effT;
+      changed = true;
+    }
+    if (!changed) continue;
+    const prev = out[out.length - 1];
+    if (
+      prev &&
+      prev.end === a &&
+      prev.bold === diff.bold &&
+      prev.underline === diff.underline &&
+      prev.typewriter === diff.typewriter
+    ) {
+      prev.end = b;
+    } else {
+      out.push(diff);
+    }
+  }
+  return out;
+}
+
+export function stripRunAttribute(rawRuns: unknown, styleKey: InlineStyleKey): TextStyleRun[] {
+  if (!Array.isArray(rawRuns)) return [];
+  const out: TextStyleRun[] = [];
+  for (const item of rawRuns) {
+    if (!item || typeof item !== 'object') continue;
+    const r = { ...(item as TextStyleRun) };
+    delete r[styleKey];
+    if (r.bold !== undefined || r.underline !== undefined || r.typewriter !== undefined) {
+      out.push(r);
+    }
+  }
+  return out;
+}
+
+export function resolveStyleAtRange(
+  rawRuns: unknown,
+  textLen: number,
+  selStart: number,
+  selEnd: number,
+  baseBold = false,
+  baseUnderline = false,
+  baseTypewriter = false,
+): { bold: boolean; underline: boolean; typewriter: boolean } {
+  const runs = normalizeTextRuns(rawRuns, textLen, baseBold, baseUnderline, baseTypewriter);
+  const probeIdx = selEnd > selStart ? selStart : Math.max(0, selStart - 1);
+  let bold = baseBold;
+  let underline = baseUnderline;
+  let typewriter = baseTypewriter;
+  for (const r of runs) {
+    if (r.start <= probeIdx && probeIdx < r.end) {
+      if (r.bold !== undefined) bold = r.bold;
+      if (r.underline !== undefined) underline = r.underline;
+      if (r.typewriter !== undefined) typewriter = r.typewriter;
+      break;
+    }
+  }
+  return { bold, underline, typewriter };
+}
+
+export function toggleRangeInTextRuns(
+  rawRuns: unknown,
+  textLen: number,
+  selStart: number,
+  selEnd: number,
+  styleKey: InlineStyleKey,
+  baseBold = false,
+  baseUnderline = false,
+  baseTypewriter = false,
+): { runs: TextStyleRun[]; appliedValue: boolean } {
+  const s = Math.max(0, Math.min(textLen, Math.min(selStart, selEnd)));
+  const e = Math.max(0, Math.min(textLen, Math.max(selStart, selEnd)));
+  const existing = normalizeTextRuns(rawRuns, textLen, baseBold, baseUnderline, baseTypewriter);
+  if (e <= s) {
+    const cur = resolveStyleAtRange(existing, textLen, s, e, baseBold, baseUnderline, baseTypewriter);
+    return { runs: existing, appliedValue: cur[styleKey] };
+  }
+  const cur = resolveStyleAtRange(existing, textLen, s, e, baseBold, baseUnderline, baseTypewriter);
+  const nextVal = !cur[styleKey];
+  const updated = normalizeTextRuns(
+    [...existing, { start: s, end: e, [styleKey]: nextVal }],
+    textLen,
+    baseBold,
+    baseUnderline,
+    baseTypewriter,
+  );
+  return { runs: updated, appliedValue: nextVal };
+}
+
+export interface StyledTextSegment {
+  text: string;
+  width: number;
+  bold: boolean;
+  underline: boolean;
+  typewriter: boolean;
+  url: string | null;
+}
+
+export interface StyledTextLine {
+  segments: StyledTextSegment[];
+  totalWidth: number;
+}
+
+/**
+ * Wrap text containing mixed per-character Bold / Underline / Typewriter runs and URLs
+ * into exact styled lines for Canvas 2D rendering.
+ */
+export function wrapStyledTextLines(
+  text: string,
+  maxInnerWidth: number,
+  fontSize: number,
+  opts: {
+    baseBold?: boolean;
+    baseItalic?: boolean;
+    baseUnderline?: boolean;
+    baseTypewriter?: boolean;
+    weight?: number;
+    textRuns?: unknown;
+    highlightLinks?: boolean;
+  },
+): StyledTextLine[] {
+  const safeW = Math.max(16, maxInnerWidth);
+  const px = Math.round(fontSize * 1.25);
+  const bBold = Boolean(opts.baseBold);
+  const bItalic = Boolean(opts.baseItalic);
+  const bUl = Boolean(opts.baseUnderline);
+  const bTw = Boolean(opts.baseTypewriter);
+  const runs = normalizeTextRuns(opts.textRuns, text.length, bBold, bUl, bTw);
+
+  // Collect URL ranges across full text
+  const urlRanges: Array<{ start: number; end: number; url: string }> = [];
+  if (opts.highlightLinks) {
+    let m: RegExpExecArray | null;
+    const re = new RegExp(URL_RE.source, 'gi');
+    while ((m = re.exec(text)) !== null) {
+      const trimmed = trimUrlTrailingPunct(m[0]);
+      if (trimmed) {
+        urlRanges.push({ start: m.index, end: m.index + trimmed.length, url: normalizeUrl(trimmed) });
+      }
+    }
+  }
+
+  const charStyle = (idx: number): { bold: boolean; underline: boolean; typewriter: boolean; url: string | null } => {
+    let bold = bBold;
+    let underline = bUl;
+    let typewriter = bTw;
+    for (const r of runs) {
+      if (r.start <= idx && idx < r.end) {
+        if (r.bold !== undefined) bold = r.bold;
+        if (r.underline !== undefined) underline = r.underline;
+        if (r.typewriter !== undefined) typewriter = r.typewriter;
+        break;
+      }
+    }
+    let url: string | null = null;
+    for (const u of urlRanges) {
+      if (u.start <= idx && idx < u.end) {
+        url = u.url;
+        break;
+      }
+    }
+    return { bold, underline, typewriter, url };
+  };
+
+  const measureStyled = (str: string, bold: boolean, typewriter: boolean): number => {
+    const f = buildCssFont(fontSize, bold, bItalic, opts.weight, typewriter);
+    return measureTextWidth(str, f, px);
+  };
+
+  const lines: StyledTextLine[] = [];
+  let paraStart = 0;
+
+  while (paraStart <= text.length) {
+    const nlIdx = text.indexOf('\n', paraStart);
+    const paraEnd = nlIdx === -1 ? text.length : nlIdx;
+
+    if (paraEnd === paraStart) {
+      lines.push({ segments: [], totalWidth: 0 });
+    } else {
+      // Split paragraph into atomic tokens (whitespace runs vs word runs) preserving global indices
+      const para = text.slice(paraStart, paraEnd);
+      const tokenMatches = para.matchAll(/(\s+|\S+)/g);
+      let curSegs: StyledTextSegment[] = [];
+      let curW = 0;
+
+      const pushSeg = (seg: StyledTextSegment) => {
+        if (!seg.text) return;
+        const prev = curSegs[curSegs.length - 1];
+        if (
+          prev &&
+          prev.bold === seg.bold &&
+          prev.underline === seg.underline &&
+          prev.typewriter === seg.typewriter &&
+          prev.url === seg.url
+        ) {
+          prev.text += seg.text;
+          prev.width = measureStyled(prev.text, prev.bold, prev.typewriter);
+        } else {
+          curSegs.push(seg);
+        }
+        curW = curSegs.reduce((acc, s) => acc + s.width, 0);
+      };
+
+      const flushLine = () => {
+        // Trim trailing whitespace segment width cleanly
+        while (curSegs.length > 0 && /^\s+$/.test(curSegs[curSegs.length - 1].text)) {
+          curSegs.pop();
+        }
+        const totalWidth = curSegs.reduce((acc, s) => acc + s.width, 0);
+        lines.push({ segments: curSegs, totalWidth });
+        curSegs = [];
+        curW = 0;
+      };
+
+      const sliceStyledToken = (absStart: number, absEnd: number): StyledTextSegment[] => {
+        const segs: StyledTextSegment[] = [];
+        for (let i = absStart; i < absEnd; i++) {
+          const ch = text[i];
+          const st = charStyle(i);
+          const prev = segs[segs.length - 1];
+          if (
+            prev &&
+            prev.bold === st.bold &&
+            prev.underline === st.underline &&
+            prev.typewriter === st.typewriter &&
+            prev.url === st.url
+          ) {
+            prev.text += ch;
+          } else {
+            segs.push({ text: ch, width: 0, ...st });
+          }
+        }
+        for (const s of segs) {
+          s.width = measureStyled(s.text, s.bold, s.typewriter);
+        }
+        return segs;
+      };
+
+      for (const tm of tokenMatches) {
+        const tokText = tm[0];
+        const absStart = paraStart + (tm.index ?? 0);
+        const absEnd = absStart + tokText.length;
+        const isWs = /^\s+$/.test(tokText);
+        const tokSegs = sliceStyledToken(absStart, absEnd);
+        const tokW = tokSegs.reduce((acc, s) => acc + s.width, 0);
+
+        if (isWs) {
+          if (curSegs.length === 0 || curW + tokW <= safeW) {
+            for (const s of tokSegs) pushSeg(s);
+          } else {
+            flushLine();
+          }
+          continue;
+        }
+
+        if (curW + tokW <= safeW) {
+          for (const s of tokSegs) pushSeg(s);
+        } else if (curSegs.length > 0 && tokW <= safeW) {
+          flushLine();
+          for (const s of tokSegs) pushSeg(s);
+        } else {
+          if (curSegs.length > 0) flushLine();
+          // Break super-long unbroken token char-by-char
+          for (let i = absStart; i < absEnd; i++) {
+            const ch = text[i];
+            const st = charStyle(i);
+            const chW = measureStyled(ch, st.bold, st.typewriter);
+            if (curSegs.length > 0 && curW + chW > safeW) {
+              flushLine();
+            }
+            pushSeg({ text: ch, width: chW, ...st });
+          }
+        }
+      }
+      flushLine();
+    }
+
+    if (nlIdx === -1) break;
+    paraStart = nlIdx + 1;
+  }
+
+  return lines.length ? lines : [{ segments: [], totalWidth: 0 }];
 }
 
 /**

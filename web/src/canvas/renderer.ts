@@ -10,6 +10,7 @@ import {
   Point,
   Rect,
   StrokePoint,
+  TextStyleRun,
   anchorPointForItem,
   buildCssFont,
   buildMindmapBezier,
@@ -20,6 +21,7 @@ import {
   resolveShapeFontSize,
   resolveTextAlign,
   shapeTextInnerRect,
+  wrapStyledTextLines,
   wrapTextLines,
 } from '../core/geometry';
 
@@ -193,6 +195,7 @@ function drawWrappedText(
     italic?: boolean;
     underline?: boolean;
     typewriter?: boolean;
+    textRuns?: TextStyleRun[] | unknown;
     weight?: number;
     highlightLinks?: boolean;
     linkColor?: string;
@@ -201,22 +204,70 @@ function drawWrappedText(
   if (!text) return;
   const px = Math.round(fontSize * 1.25);
   const lh = Math.max(px * 1.35, 20);
-  const fontCss = buildCssFont(fontSize, opts.bold, opts.italic, opts.weight, opts.typewriter);
-  const lines = wrapTextLines(text, Math.max(16, rect.w), fontCss, px);
+  const linkHex = opts.linkColor || '#1A73E8';
+  const hasRuns = Array.isArray(opts.textRuns) && opts.textRuns.length > 0;
 
   ctx.save();
   ctx.beginPath();
   ctx.rect(rect.x - 2, rect.y - 2, rect.w + 4, rect.h + 4);
   ctx.clip();
 
-  ctx.font = fontCss;
   ctx.textBaseline = 'top';
   ctx.textAlign = 'left';
+
+  if (hasRuns) {
+    const styledLines = wrapStyledTextLines(text, Math.max(16, rect.w), fontSize, {
+      baseBold: opts.bold,
+      baseItalic: opts.italic,
+      baseUnderline: opts.underline,
+      baseTypewriter: opts.typewriter,
+      weight: opts.weight,
+      textRuns: opts.textRuns,
+      highlightLinks: opts.highlightLinks,
+    });
+    const totalH = styledLines.length * lh;
+    const startY = opts.valignCenter ? rect.y + Math.max(0, (rect.h - totalH) * 0.5) : rect.y;
+
+    for (let i = 0; i < styledLines.length; i++) {
+      const line = styledLines[i];
+      const y = startY + i * lh;
+      let curX =
+        opts.align === 'center'
+          ? rect.x + Math.max(0, (rect.w - line.totalWidth) * 0.5)
+          : opts.align === 'right'
+            ? rect.x + Math.max(0, rect.w - line.totalWidth)
+            : rect.x;
+      for (const seg of line.segments) {
+        if (!seg.text) continue;
+        const segFont = buildCssFont(fontSize, seg.bold, opts.italic, opts.weight, seg.typewriter);
+        ctx.font = segFont;
+        const measuredW = ctx.measureText(seg.text).width;
+        const ulThick = Math.max(1.25, px * (seg.bold ? 0.085 : 0.068));
+        if (seg.url) {
+          ctx.fillStyle = linkHex;
+          ctx.fillText(seg.text, curX, y);
+          ctx.fillRect(curX, y + px + 1.2, measuredW, Math.max(1.35, ulThick));
+        } else {
+          ctx.fillStyle = color;
+          ctx.fillText(seg.text, curX, y);
+          if (seg.underline && seg.text.trim().length > 0) {
+            ctx.fillRect(curX, y + px + 1.2, measuredW, ulThick);
+          }
+        }
+        curX += measuredW;
+      }
+    }
+    ctx.restore();
+    return;
+  }
+
+  const fontCss = buildCssFont(fontSize, opts.bold, opts.italic, opts.weight, opts.typewriter);
+  const lines = wrapTextLines(text, Math.max(16, rect.w), fontCss, px);
+  ctx.font = fontCss;
 
   const totalH = lines.length * lh;
   const startY = opts.valignCenter ? rect.y + Math.max(0, (rect.h - totalH) * 0.5) : rect.y;
   const hasUrl = Boolean(opts.highlightLinks && extractUrls(text).length > 0);
-  const linkHex = opts.linkColor || '#1A73E8';
   const ulThick = Math.max(1.25, px * (opts.bold ? 0.085 : 0.068));
 
   for (let i = 0; i < lines.length; i++) {
@@ -431,6 +482,7 @@ function drawItem(
         italic: Boolean(item.data.italic),
         underline: Boolean(item.data.underline),
         typewriter: Boolean(item.data.typewriter),
+        textRuns: item.data.text_runs,
         weight: 500,
         highlightLinks: true,
       });
@@ -563,6 +615,7 @@ function drawItem(
           italic: Boolean(item.data.italic),
           underline: Boolean(txt && item.data.underline),
           typewriter: Boolean(item.data.typewriter),
+          textRuns: txt ? item.data.text_runs : undefined,
           highlightLinks: Boolean(txt),
         },
       );
@@ -586,6 +639,7 @@ function drawItem(
         italic: Boolean(item.data.italic),
         underline: Boolean(item.data.underline),
         typewriter: Boolean(item.data.typewriter),
+        textRuns: item.data.text_runs,
         highlightLinks: true,
         linkColor: isDarkHex(col) ? '#1A73E8' : '#60A5FA',
       });
@@ -645,6 +699,7 @@ function drawItem(
             italic: Boolean(item.data.italic),
             underline: Boolean(item.data.underline),
             typewriter: Boolean(item.data.typewriter),
+            textRuns: item.data.text_runs,
             weight: 500,
             highlightLinks: true,
             linkColor: bgIsDark ? '#93C5FD' : '#0B57D0',

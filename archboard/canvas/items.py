@@ -6,6 +6,8 @@ import copy
 import html
 import math
 import re
+import sys
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QLineF, QPointF, QRectF, Qt, QUrl
@@ -14,6 +16,7 @@ from PySide6.QtGui import (
     QColor,
     QDesktopServices,
     QFont,
+    QFontDatabase,
     QFontMetricsF,
     QPainter,
     QPainterPath,
@@ -21,6 +24,8 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QPolygonF,
+    QTextCharFormat,
+    QTextCursor,
     QTextDocument,
     QTextOption,
 )
@@ -88,6 +93,41 @@ def resolve_text_align(model: BoardItem) -> tuple[str, Qt.AlignmentFlag]:
     return "left", Qt.AlignmentFlag.AlignLeft
 
 
+_TYPEWRITER_FONT_FAMILY: str | None = None
+_BUNDLED_ALEO_LOADED: bool = False
+
+
+def resolve_typewriter_font_family() -> str:
+    """Return 'American Typewriter' if installed on OS, else bundled SIL OFL 'Aleo', else 'Courier New'."""
+    global _TYPEWRITER_FONT_FAMILY, _BUNDLED_ALEO_LOADED
+    if _TYPEWRITER_FONT_FAMILY is not None:
+        return _TYPEWRITER_FONT_FAMILY
+
+    try:
+        if not _BUNDLED_ALEO_LOADED:
+            _BUNDLED_ALEO_LOADED = True
+            candidates: list[Path] = []
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass:
+                candidates.append(Path(meipass) / "assets" / "fonts" / "Aleo-Variable.ttf")
+            candidates.append(Path(__file__).resolve().parents[2] / "assets" / "fonts" / "Aleo-Variable.ttf")
+            for cand in candidates:
+                if cand.is_file():
+                    QFontDatabase.addApplicationFont(str(cand))
+                    break
+
+        fams = {f.lower(): f for f in QFontDatabase.families()}
+        if "american typewriter" in fams:
+            _TYPEWRITER_FONT_FAMILY = fams["american typewriter"]
+        elif "aleo" in fams:
+            _TYPEWRITER_FONT_FAMILY = fams["aleo"]
+        else:
+            _TYPEWRITER_FONT_FAMILY = "Courier New"
+    except Exception:
+        _TYPEWRITER_FONT_FAMILY = "Courier New"
+    return _TYPEWRITER_FONT_FAMILY
+
+
 def build_text_font(
     font_size: int,
     *,
@@ -97,11 +137,13 @@ def build_text_font(
     typewriter: bool = False,
     default_weight: QFont.Weight = QFont.Weight.Normal,
 ) -> QFont:
-    """Build a QFont honoring Bold, Italic, Underline, and Typewriter (Courier New monospace) styles."""
+    """Build a QFont honoring Bold, Italic, Underline, and American Typewriter / Aleo style."""
     sz = max(8, int(font_size))
     if typewriter:
-        font = QFont("Courier New", sz)
-        font.setStyleHint(QFont.StyleHint.TypeWriter)
+        fam = resolve_typewriter_font_family()
+        font = QFont(fam, sz)
+        if fam == "Courier New":
+            font.setStyleHint(QFont.StyleHint.TypeWriter)
     else:
         font = QFont("Segoe UI", sz)
     font.setWeight(QFont.Weight.Bold if bold else default_weight)
@@ -133,6 +175,203 @@ def font_for_item(
     )
 
 
+def normalize_text_runs(
+    raw_runs: Any,
+    text_len: int,
+    *,
+    base_bold: bool = False,
+    base_underline: bool = False,
+    base_typewriter: bool = False,
+) -> list[dict[str, Any]]:
+    """Normalize arbitrary inline style runs into sorted, non-overlapping minimal offset ranges."""
+    if not raw_runs or not isinstance(raw_runs, list) or text_len <= 0:
+        return []
+
+    # Collect per-character effective overrides cleanly via boundary splitting
+    parsed: list[tuple[int, int, dict[str, bool]]] = []
+    bounds: set[int] = {0, text_len}
+    for r in raw_runs:
+        if not isinstance(r, dict):
+            continue
+        try:
+            s = max(0, min(text_len, int(r.get("start", 0))))
+            e = max(0, min(text_len, int(r.get("end", 0))))
+        except Exception:
+            continue
+        if e <= s:
+            continue
+        attrs: dict[str, bool] = {}
+        for k in ("bold", "underline", "typewriter"):
+            if k in r and r[k] is not None:
+                attrs[k] = bool(r[k])
+        if not attrs:
+            continue
+        parsed.append((s, e, attrs))
+        bounds.add(s)
+        bounds.add(e)
+
+    if not parsed:
+        return []
+
+    pts = sorted(bounds)
+    out: list[dict[str, Any]] = []
+    for i in range(len(pts) - 1):
+        a, b = pts[i], pts[i + 1]
+        if b <= a:
+            continue
+        eff_b = base_bold
+        eff_u = base_underline
+        eff_t = base_typewriter
+        for s, e, attrs in parsed:
+            if s <= a and b <= e:
+                if "bold" in attrs:
+                    eff_b = attrs["bold"]
+                if "underline" in attrs:
+                    eff_u = attrs["underline"]
+                if "typewriter" in attrs:
+                    eff_t = attrs["typewriter"]
+        diff: dict[str, Any] = {}
+        if eff_b != base_bold:
+            diff["bold"] = eff_b
+        if eff_u != base_underline:
+            diff["underline"] = eff_u
+        if eff_t != base_typewriter:
+            diff["typewriter"] = eff_t
+        if not diff:
+            continue
+        if (
+            out
+            and out[-1]["end"] == a
+            and out[-1].get("bold") == diff.get("bold")
+            and out[-1].get("underline") == diff.get("underline")
+            and out[-1].get("typewriter") == diff.get("typewriter")
+        ):
+            out[-1]["end"] = b
+        else:
+            entry: dict[str, Any] = {"start": a, "end": b}
+            entry.update(diff)
+            out.append(entry)
+    return out
+
+
+def strip_run_attribute(raw_runs: Any, style_key: str) -> list[dict[str, Any]]:
+    """Remove per-range overrides for `style_key` when applying a whole-item style toggle."""
+    if not raw_runs or not isinstance(raw_runs, list):
+        return []
+    cleaned: list[dict[str, Any]] = []
+    for r in raw_runs:
+        if not isinstance(r, dict):
+            continue
+        nr = {k: v for k, v in r.items() if k != style_key}
+        if any(k in nr for k in ("bold", "underline", "typewriter")):
+            cleaned.append(nr)
+    return cleaned
+
+
+def apply_text_runs_to_qtextdocument(
+    doc: QTextDocument,
+    text_runs: Any,
+    *,
+    base_weight: QFont.Weight = QFont.Weight.Normal,
+    base_bold: bool = False,
+    base_underline: bool = False,
+    base_typewriter: bool = False,
+) -> None:
+    """Apply canonical `text_runs` character formatting onto a QTextDocument (e.g. live QTextEdit)."""
+    plain_len = len(doc.toPlainText())
+    runs = normalize_text_runs(
+        text_runs,
+        plain_len,
+        base_bold=base_bold,
+        base_underline=base_underline,
+        base_typewriter=base_typewriter,
+    )
+    if not runs:
+        return
+    tw_fam = resolve_typewriter_font_family()
+    for r in runs:
+        cur = QTextCursor(doc)
+        cur.setPosition(int(r["start"]))
+        cur.setPosition(int(r["end"]), QTextCursor.MoveMode.KeepAnchor)
+        fmt = QTextCharFormat()
+        if "bold" in r:
+            fmt.setFontWeight(QFont.Weight.Bold if r["bold"] else base_weight)
+        if "underline" in r:
+            fmt.setFontUnderline(bool(r["underline"]))
+        if "typewriter" in r:
+            fmt.setFontFamilies([tw_fam] if r["typewriter"] else ["Segoe UI"])
+        cur.mergeCharFormat(fmt)
+
+
+def extract_text_runs_from_qtextdocument(
+    doc: QTextDocument,
+    *,
+    base_bold: bool = False,
+    base_underline: bool = False,
+    base_typewriter: bool = False,
+) -> list[dict[str, Any]]:
+    """Extract canonical `text_runs` by inspecting character formats across all QTextDocument fragments."""
+    tw_names = {resolve_typewriter_font_family().lower(), "american typewriter", "aleo", "courier new"}
+    raw_runs: list[dict[str, Any]] = []
+    block = doc.begin()
+    offset = 0
+    while block.isValid():
+        it = block.begin()
+        while not it.atEnd():
+            frag = it.fragment()
+            if frag.isValid():
+                ftxt = frag.text()
+                flen = len(ftxt)
+                if flen > 0:
+                    cf = frag.charFormat()
+                    # Resolve weight/bold
+                    if cf.hasProperty(QTextCharFormat.Property.FontWeight):
+                        is_bold = cf.fontWeight() >= int(QFont.Weight.DemiBold)
+                    else:
+                        is_bold = base_bold
+                    # Resolve underline (Qt6 stores setFontUnderline via TextUnderlineStyle)
+                    if (
+                        cf.hasProperty(QTextCharFormat.Property.TextUnderlineStyle)
+                        or cf.hasProperty(QTextCharFormat.Property.FontUnderline)
+                    ):
+                        is_ul = bool(cf.fontUnderline())
+                    else:
+                        is_ul = base_underline
+                    # Resolve typewriter family
+                    if cf.hasProperty(QTextCharFormat.Property.FontFamilies):
+                        fams = cf.fontFamilies() or []
+                        first_fam = str(fams[0]).lower() if fams else ""
+                        is_tw = first_fam in tw_names
+                    elif cf.hasProperty(QTextCharFormat.Property.FontFamily):
+                        is_tw = str(cf.fontFamily()).lower() in tw_names
+                    else:
+                        is_tw = base_typewriter
+
+                    diff: dict[str, Any] = {}
+                    if is_bold != base_bold:
+                        diff["bold"] = is_bold
+                    if is_ul != base_underline:
+                        diff["underline"] = is_ul
+                    if is_tw != base_typewriter:
+                        diff["typewriter"] = is_tw
+                    if diff:
+                        diff["start"] = offset
+                        diff["end"] = offset + flen
+                        raw_runs.append(diff)
+                offset += flen
+            it += 1
+        block = block.next()
+        if block.isValid():
+            offset += 1  # '\n' separator between QTextBlocks
+    return normalize_text_runs(
+        raw_runs,
+        len(doc.toPlainText()),
+        base_bold=base_bold,
+        base_underline=base_underline,
+        base_typewriter=base_typewriter,
+    )
+
+
 def build_link_text_document(
     text: str,
     font: QFont,
@@ -140,8 +379,13 @@ def build_link_text_document(
     link_color: QColor,
     width: float,
     align: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignLeft,
+    *,
+    text_runs: Any = None,
+    base_bold: bool | None = None,
+    base_underline: bool | None = None,
+    base_typewriter: bool | None = None,
 ) -> QTextDocument:
-    """Build a QTextDocument with URLs highlighted as underlined clickable anchors."""
+    """Build a QTextDocument with inline Bold/Underline/Typewriter `text_runs` and clickable URLs."""
     doc = QTextDocument()
     doc.setDocumentMargin(0.0)
     doc.setDefaultFont(font)
@@ -151,35 +395,93 @@ def build_link_text_document(
     doc.setDefaultTextOption(opt)
     doc.setTextWidth(max(12.0, width))
 
-    parts: list[str] = []
-    last = 0
-    lhex = link_color.name()
+    b_bold = font.bold() if base_bold is None else bool(base_bold)
+    b_ul = font.underline() if base_underline is None else bool(base_underline)
+    tw_fam = resolve_typewriter_font_family()
+    if base_typewriter is None:
+        b_tw = font.family().lower() in {tw_fam.lower(), "american typewriter", "aleo", "courier new"}
+    else:
+        b_tw = bool(base_typewriter)
+    base_w_css = 700 if b_bold else (500 if int(font.weight()) >= int(QFont.Weight.Medium) else 400)
+    normal_w_css = 500 if int(font.weight()) >= int(QFont.Weight.Medium) and not b_bold else 400
+
+    runs = normalize_text_runs(
+        text_runs,
+        len(text),
+        base_bold=b_bold,
+        base_underline=b_ul,
+        base_typewriter=b_tw,
+    )
+
+    # Collect URL ranges
+    url_spans: list[tuple[int, int, str]] = []
     for m in _URL_RE.finditer(text):
-        if m.start() > last:
-            parts.append(html.escape(text[last : m.start()]))
         raw = m.group(0)
         trimmed = raw.rstrip(_TRAILING_PUNCT)
-        suffix = raw[len(trimmed) :]
-        href = html.escape(normalize_url(trimmed), quote=True)
-        parts.append(
-            f'<a href="{href}" style="color:{lhex}; text-decoration:underline;">'
-            f"{html.escape(trimmed)}</a>"
-        )
-        if suffix:
-            parts.append(html.escape(suffix))
-        last = m.end()
-    if last < len(text):
-        parts.append(html.escape(text[last:]))
+        if trimmed:
+            url_spans.append((m.start(), m.start() + len(trimmed), normalize_url(trimmed)))
 
-    body_html = "".join(parts).replace("\n", "<br/>")
+    # Split text at every style-run and URL boundary so tags never conflict
+    bounds: set[int] = {0, len(text)}
+    for r in runs:
+        bounds.add(int(r["start"]))
+        bounds.add(int(r["end"]))
+    for s, e, _ in url_spans:
+        bounds.add(s)
+        bounds.add(e)
+    pts = sorted(bounds)
+
+    parts: list[str] = []
+    lhex = link_color.name()
+    for i in range(len(pts) - 1):
+        a, b = pts[i], pts[i + 1]
+        if b <= a:
+            continue
+        seg = text[a:b]
+        seg_bold = b_bold
+        seg_ul = b_ul
+        seg_tw = b_tw
+        for r in runs:
+            if r["start"] <= a and b <= r["end"]:
+                if "bold" in r:
+                    seg_bold = bool(r["bold"])
+                if "underline" in r:
+                    seg_ul = bool(r["underline"])
+                if "typewriter" in r:
+                    seg_tw = bool(r["typewriter"])
+                break
+        seg_href: str | None = None
+        for us, ue, href in url_spans:
+            if us <= a and b <= ue:
+                seg_href = href
+                break
+
+        esc = html.escape(seg).replace("\n", "<br/>")
+        styles: list[str] = []
+        if seg_bold != b_bold:
+            styles.append(f"font-weight:{700 if seg_bold else normal_w_css};")
+        if seg_ul != b_ul and not seg_href:
+            styles.append("text-decoration:underline;" if seg_ul else "text-decoration:none;")
+        if seg_tw != b_tw:
+            fam_css = tw_fam if seg_tw else "Segoe UI"
+            styles.append(f"font-family:'{html.escape(fam_css, quote=True)}';")
+
+        if seg_href:
+            href_esc = html.escape(seg_href, quote=True)
+            a_style = f"color:{lhex}; text-decoration:underline;" + ("".join(styles))
+            parts.append(f'<a href="{href_esc}" style="{a_style}">{esc}</a>')
+        elif styles:
+            parts.append(f'<span style="{"".join(styles)}">{esc}</span>')
+        else:
+            parts.append(esc)
+
+    body_html = "".join(parts)
     tcol = text_color.name()
     css_align = "center" if (align & Qt.AlignmentFlag.AlignHCenter) else ("right" if (align & Qt.AlignmentFlag.AlignRight) else "left")
-    extra_css = ""
-    if font.bold():
-        extra_css += " font-weight:700;"
-    if font.underline():
-        extra_css += " text-decoration:underline;"
-    doc.setHtml(f'<div style="color:{tcol}; text-align:{css_align};{extra_css}">{body_html}</div>')
+    root_style = f"color:{tcol}; text-align:{css_align}; font-weight:{base_w_css};"
+    if b_ul:
+        root_style += " text-decoration:underline;"
+    doc.setHtml(f'<div style="{root_style}">{body_html}</div>')
     return doc
 
 
@@ -192,11 +494,27 @@ def paint_rich_text(
     link_color: QColor,
     align: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignLeft,
     valign_center: bool = False,
+    *,
+    text_runs: Any = None,
+    base_bold: bool | None = None,
+    base_underline: bool | None = None,
+    base_typewriter: bool | None = None,
 ) -> None:
-    """Paint multi-line wrapped text with underlined hyperlinks inside `rect`."""
+    """Paint multi-line wrapped text with inline styles and underlined hyperlinks inside `rect`."""
     if not text:
         return
-    doc = build_link_text_document(text, font, text_color, link_color, rect.width(), align=align)
+    doc = build_link_text_document(
+        text,
+        font,
+        text_color,
+        link_color,
+        rect.width(),
+        align=align,
+        text_runs=text_runs,
+        base_bold=base_bold,
+        base_underline=base_underline,
+        base_typewriter=base_typewriter,
+    )
     doc_h = doc.size().height()
     dy = max(0.0, (rect.height() - doc_h) * 0.5) if valign_center else 0.0
     painter.save()
@@ -213,12 +531,14 @@ def hit_test_hyperlink(
     font: QFont,
     align: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignLeft,
     valign_center: bool = False,
+    *,
+    text_runs: Any = None,
 ) -> str | None:
     """Return normalized URL if `local_pos` lands on a rendered hyperlink inside `rect`."""
     if not text or not rect.contains(local_pos) or not extract_urls(text):
         return None
     doc = build_link_text_document(
-        text, font, QColor("#0F172A"), QColor("#1A73E8"), rect.width(), align=align
+        text, font, QColor("#0F172A"), QColor("#1A73E8"), rect.width(), align=align, text_runs=text_runs
     )
     doc_h = doc.size().height()
     dy = max(0.0, (rect.height() - doc_h) * 0.5) if valign_center else 0.0
@@ -1547,9 +1867,19 @@ class StickyNoteItem(BaseBoardGraphicsItem):
                 painter.setPen(muted)
                 painter.setFont(font)
                 painter.drawText(text_rect, qt_align | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, "Double-click to edit...")
-            elif extract_urls(text):
+            elif extract_urls(text) or self.model.data.get("text_runs"):
                 link_col = QColor("#60A5FA") if bg.lightness() < 120 else QColor("#0B57D0")
-                paint_rich_text(painter, text_rect, text, font, text_color, link_col, align=qt_align, valign_center=False)
+                paint_rich_text(
+                    painter,
+                    text_rect,
+                    text,
+                    font,
+                    text_color,
+                    link_col,
+                    align=qt_align,
+                    valign_center=False,
+                    text_runs=self.model.data.get("text_runs"),
+                )
             else:
                 painter.setPen(text_color)
                 painter.setFont(font)
@@ -1634,9 +1964,19 @@ class TextBoxItem(BaseBoardGraphicsItem):
             text = str(self.model.data.get("text", ""))
             text_rect = r.adjusted(6, 4, -6, -4)
             _, qt_align = resolve_text_align(self.model)
-            if extract_urls(text):
+            if extract_urls(text) or self.model.data.get("text_runs"):
                 link_col = QColor("#60A5FA") if color.lightness() > 160 else QColor("#1A73E8")
-                paint_rich_text(painter, text_rect, text, font, color, link_col, align=qt_align, valign_center=False)
+                paint_rich_text(
+                    painter,
+                    text_rect,
+                    text,
+                    font,
+                    color,
+                    link_col,
+                    align=qt_align,
+                    valign_center=False,
+                    text_runs=self.model.data.get("text_runs"),
+                )
             elif text:
                 opt = QTextOption()
                 opt.setAlignment(qt_align | Qt.AlignmentFlag.AlignTop)
@@ -1835,6 +2175,7 @@ class ShapeGraphicsItem(BaseBoardGraphicsItem):
                     link_col,
                     align=qt_align,
                     valign_center=True,
+                    text_runs=self.model.data.get("text_runs"),
                 )
 
         painter.restore()
@@ -2064,9 +2405,19 @@ class CalloutGraphicsItem(BaseBoardGraphicsItem):
             font = font_for_item(self.model)
             text_rect = box.adjusted(10, 6, -10, -6)
             _, qt_align = resolve_text_align(self.model)
-            if extract_urls(text):
+            if extract_urls(text) or self.model.data.get("text_runs"):
                 link_col = QColor("#60A5FA") if fill_col.lightness() < 120 else QColor("#0B57D0")
-                paint_rich_text(painter, text_rect, text, font, text_col, link_col, align=qt_align, valign_center=True)
+                paint_rich_text(
+                    painter,
+                    text_rect,
+                    text,
+                    font,
+                    text_col,
+                    link_col,
+                    align=qt_align,
+                    valign_center=True,
+                    text_runs=self.model.data.get("text_runs"),
+                )
             else:
                 painter.setPen(text_col)
                 painter.setFont(font)

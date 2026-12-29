@@ -323,6 +323,7 @@ class ContextSelectionBar(QFrame):
         ):
             sbtn = QToolButton()
             sbtn.setCheckable(True)
+            sbtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             sbtn.setCursor(Qt.CursorShape.PointingHandCursor)
             sbtn.setFixedSize(34, 34)
             sbtn.setIcon(make_tool_icon(ico_name, dark_mode=dark_mode, size=18))
@@ -898,10 +899,31 @@ class ContextSelectionBar(QFrame):
                 typewriter=is_tw,
             )
 
+    def sync_inline_style_buttons(self, bold: bool, underline: bool, typewriter: bool) -> None:
+        """Update B / U / T button checked states to match the live inline QTextEdit selection."""
+        for key, val in (("bold", bold), ("underline", underline), ("typewriter", typewriter)):
+            btn = self._text_style_btns.get(key)
+            if btn is not None:
+                btn.blockSignals(True)
+                btn.setChecked(bool(val))
+                btn.blockSignals(False)
+
     def toggle_text_style(self, style_key: str) -> None:
-        """Toggle bold, underline, or typewriter style on all selected unlocked text-bearing items."""
-        if not self._items or style_key not in ("bold", "underline", "typewriter"):
+        """Toggle bold, underline, or typewriter on selected inline text (when editing) or whole items."""
+        if style_key not in ("bold", "underline", "typewriter"):
             return
+
+        # 1. If the user is actively editing inline and has highlighted a substring, style ONLY that selection!
+        views = self.board_scene.views()
+        active_view = views[0] if views else None
+        if active_view is not None and hasattr(active_view, "apply_inline_text_style"):
+            if active_view.apply_inline_text_style(style_key):
+                return
+
+        if not self._items:
+            return
+        from archboard.canvas.items import strip_run_attribute
+
         targets = [
             g for g in self._items
             if not g.model.locked
@@ -918,12 +940,20 @@ class ContextSelectionBar(QFrame):
         for g in targets:
             m = copy.deepcopy(g.model)
             m.data[style_key] = new_val
+            if m.data.get("text_runs"):
+                cleaned = strip_run_attribute(m.data.get("text_runs"), style_key)
+                if cleaned:
+                    m.data["text_runs"] = cleaned
+                else:
+                    m.data.pop("text_runs", None)
             if style_key in ("bold", "typewriter"):
                 self._refit_text_model(m)
             after.append(m)
         label = {"bold": "Toggle Bold", "underline": "Toggle Underline", "typewriter": "Toggle Typewriter"}[style_key]
         if any(b.to_dict() != a.to_dict() for b, a in zip(before, after)):
             self.board_scene.push_modify_command(before, after, label)
+        if active_view is not None and getattr(active_view, "_inline_editor", None) is not None:
+            active_view._reposition_inline_editor()
         btn = self._text_style_btns.get(style_key)
         if btn is not None:
             btn.blockSignals(True)

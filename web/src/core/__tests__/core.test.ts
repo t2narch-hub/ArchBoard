@@ -430,7 +430,7 @@ describe('ArchBoard Web Google Drive session persistence', () => {
     expect(auth.getSavedDriveEmail()).toBeNull();
   });
 
-  it('builds Bold (weight 700) and Typewriter (Courier New monospace) fonts and expands autofit width', async () => {
+  it('builds Bold (weight 700) and Typewriter (American Typewriter / Aleo) fonts and expands autofit width', async () => {
     const geom = await import('../geometry');
     const normalFont = geom.buildCssFont(16, false, false, 500, false);
     const boldFont = geom.buildCssFont(16, true, false, 500, false);
@@ -440,12 +440,75 @@ describe('ArchBoard Web Google Drive session persistence', () => {
     expect(normalFont).toContain(' 500 ');
     expect(normalFont).toContain('"Inter"');
     expect(boldFont).toContain(' 700 ');
-    expect(twFont).toContain('"Courier New"');
+    expect(twFont).toContain('"American Typewriter"');
+    expect(twFont).toContain('"Aleo"');
     expect(boldTwFont).toContain(' 700 ');
-    expect(boldTwFont).toContain('"Courier New"');
+    expect(boldTwFont).toContain('"American Typewriter"');
 
     const normalBox = geom.computeTextboxAutofitSize('Architectural Specification Note', 18, false, false, 64, 34, false);
     const twBox = geom.computeTextboxAutofitSize('Architectural Specification Note', 18, false, false, 64, 34, true);
     expect(twBox.w).toBeGreaterThan(normalBox.w);
   });
+
+  it('toggles partial-selection bold/underline/typewriter runs cleanly and wraps styled segments alongside URLs', async () => {
+    const geom = await import('../geometry');
+    const text = 'Hello ArchBoard https://arch.io';
+
+    // Apply Bold + Underline to "Hello" [0..5]
+    let runs = geom.toggleRangeInTextRuns([], text.length, 0, 5, 'bold', false, false, false).runs;
+    runs = geom.toggleRangeInTextRuns(runs, text.length, 0, 5, 'underline', false, false, false).runs;
+    // Apply Typewriter to "ArchBoard" [6..15]
+    runs = geom.toggleRangeInTextRuns(runs, text.length, 6, 15, 'typewriter', false, false, false).runs;
+
+    expect(runs).toEqual([
+      { start: 0, end: 5, bold: true, underline: true },
+      { start: 6, end: 15, typewriter: true },
+    ]);
+
+    expect(geom.resolveStyleAtRange(runs, text.length, 0, 5, false, false, false)).toEqual({
+      bold: true,
+      underline: true,
+      typewriter: false,
+    });
+    expect(geom.resolveStyleAtRange(runs, text.length, 6, 15, false, false, false)).toEqual({
+      bold: false,
+      underline: false,
+      typewriter: true,
+    });
+
+    // Toggling Bold off on "Hel" [0..3] splits [0..5] cleanly into [0..3 underline] + [3..5 bold+underline]
+    const split = geom.toggleRangeInTextRuns(runs, text.length, 0, 3, 'bold', false, false, false).runs;
+    expect(split).toEqual([
+      { start: 0, end: 3, underline: true },
+      { start: 3, end: 5, bold: true, underline: true },
+      { start: 6, end: 15, typewriter: true },
+    ]);
+
+    // Whole-item bold override strips bold from runs while keeping underline & typewriter
+    expect(geom.stripRunAttribute(runs, 'bold')).toEqual([
+      { start: 0, end: 5, underline: true },
+      { start: 6, end: 15, typewriter: true },
+    ]);
+
+    // Styled wrapper preserves mixed runs + hyperlink URL on the same line
+    const lines = geom.wrapStyledTextLines(text, 800, 16, {
+      baseBold: false,
+      baseItalic: false,
+      baseUnderline: false,
+      baseTypewriter: false,
+      textRuns: runs,
+      highlightLinks: true,
+    });
+    expect(lines.length).toBe(1);
+    const segs = lines[0].segments;
+    const helloSeg = segs.find((s) => s.text.includes('Hello'));
+    const archSeg = segs.find((s) => s.text.includes('ArchBoard'));
+    const urlSeg = segs.find((s) => s.url === 'https://arch.io');
+    expect(helloSeg?.bold).toBe(true);
+    expect(helloSeg?.underline).toBe(true);
+    expect(archSeg?.typewriter).toBe(true);
+    expect(archSeg?.bold).toBe(false);
+    expect(urlSeg?.url).toBe('https://arch.io');
+  });
 });
+

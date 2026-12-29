@@ -361,17 +361,18 @@ def make_tool_icon(name: str, dark_mode: bool = False, size: int = 24, color_ove
         p.drawPath(path)
         p.drawLine(QPointF(5.5, 19.2), QPointF(18.5, 19.2))
     elif name == "text_typewriter":
-        # Iconic mini typewriter (paper with lines + carriage + body + keys)
-        p.drawRoundedRect(QRectF(7.2, 3.6, 9.6, 7.0), 1.0, 1.0)
-        p.drawLine(QPointF(9.4, 6.2), QPointF(14.6, 6.2))
-        p.drawLine(QPointF(9.4, 8.6), QPointF(13.2, 8.6))
-        p.drawRoundedRect(QRectF(3.8, 10.6, 16.4, 9.4), 2.2, 2.2)
-        # Compact key dots
-        p.setBrush(fg)
-        p.setPen(Qt.PenStyle.NoPen)
-        for kx in (7.4, 10.5, 13.6, 16.6):
-            p.drawEllipse(QPointF(kx, 14.0), 0.9, 0.9)
-        p.drawRoundedRect(QRectF(8.6, 16.6, 6.8, 1.5), 0.7, 0.7)
+        # Clean crisp serif/slab "T" icon matching Apple Typewriter aesthetic
+        tpen = QPen(fg, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        p.setPen(tpen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        # Top bar with vertical left/right drop serifs
+        p.drawPolyline(
+            QPolygonF([QPointF(5.5, 8.2), QPointF(5.5, 5.2), QPointF(18.5, 5.2), QPointF(18.5, 8.2)])
+        )
+        # Central vertical stem
+        p.drawLine(QPointF(12.0, 5.2), QPointF(12.0, 18.8))
+        # Bottom horizontal serif foot
+        p.drawLine(QPointF(8.6, 18.8), QPointF(15.4, 18.8))
     else:
         p.drawEllipse(QPointF(12, 12), 6, 6)
 

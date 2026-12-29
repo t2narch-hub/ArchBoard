@@ -237,6 +237,7 @@ class BoardTab(QWidget):
         self.view.tool_changed.connect(self.tool_dock.set_active_tool)
         self.view.zoom_changed.connect(self._on_zoom_changed)
         self.view.pdf_files_dropped.connect(self._on_pdf_files_dropped)
+        self.view.inline_style_changed.connect(self.context_bar.sync_inline_style_buttons)
 
         self.scene.selection_changed_custom.connect(self._on_selection_changed)
         self.scene.document_changed.connect(self._on_document_changed)

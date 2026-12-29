@@ -1309,12 +1309,13 @@ def test_context_bar_bold_underline_typewriter_styles(qapp, tmp_path) -> None:
     rich_doc = build_link_text_document("Visit https://example.com", f_tx, QColor("#0F172A"), QColor("#1A73E8"), 300.0)
     assert "underline" in rich_doc.toHtml()
 
-    # Toggle Typewriter -> switches QFont to Courier New / TypeWriter hint
+    # Toggle Typewriter -> switches QFont to American Typewriter / bundled Aleo
+    from archboard.canvas.items import resolve_typewriter_font_family
     ctx.toggle_text_style("typewriter")
     assert all(g.model.data.get("typewriter") is True for g in (g_tx, g_sh, g_st))
     f_tw = font_for_item(g_st.model)
-    assert f_tw.family() == "Courier New"
-    assert f_tw.styleHint() == QFont.StyleHint.TypeWriter
+    assert f_tw.family() == resolve_typewriter_font_family()
+    assert f_tw.family() in ("American Typewriter", "Aleo", "Courier New")
 
     # Undo reverts Typewriter cleanly
     scene.undo_stack.undo()
@@ -1322,5 +1323,83 @@ def test_context_bar_bold_underline_typewriter_styles(qapp, tmp_path) -> None:
     assert font_for_item(g_st.model).family() == "Segoe UI"
 
 
+def test_partial_inline_text_selection_bold_underline_typewriter(qapp, tmp_path) -> None:
+    from PySide6.QtGui import QColor, QTextCursor
+    from archboard.canvas.items import build_link_text_document, font_for_item, resolve_typewriter_font_family
+    from archboard.canvas.scene import BoardScene
+    from archboard.canvas.view import InfiniteCanvasView
+    from archboard.core.models import BoardDocument, BoardItem
+    from archboard.ui.toolbars import ContextSelectionBar
 
+    doc = BoardDocument(name="Partial Style Test")
+    scene = BoardScene(doc, tmp_path)
+    view = InfiniteCanvasView(scene)
+    ctx = ContextSelectionBar(scene, dark_mode=False)
+    view.inline_style_changed.connect(ctx.sync_inline_style_buttons)
 
+    txt = BoardItem(
+        id="tx_partial",
+        kind="text",
+        x=60,
+        y=60,
+        width=280,
+        height=44,
+        data={"text": "Hello ArchBoard World", "color": "#0F172A", "font_size": 18},
+    )
+    scene.push_add_command([txt], "Add Text")
+    g_tx = scene.graphics_items["tx_partial"]
+    g_tx.setSelected(True)
+    ctx.update_for_selection([g_tx])
+
+    # Enter live inline editing and select ONLY "Hello" [0..5]
+    view.start_inline_text_edit(g_tx)
+    assert view._inline_editor is not None
+    cursor = view._inline_editor.textCursor()
+    cursor.setPosition(0)
+    cursor.setPosition(5, QTextCursor.MoveMode.KeepAnchor)
+    view._inline_editor.setTextCursor(cursor)
+
+    # Clicking Bold + Underline styles ONLY [0..5], keeping whole-item base False
+    ctx.toggle_text_style("bold")
+    ctx.toggle_text_style("underline")
+    assert g_tx.model.data.get("bold") is not True
+    assert g_tx.model.data.get("underline") is not True
+    assert ctx.btn_text_bold.isChecked() is True
+    assert ctx.btn_text_underline.isChecked() is True
+
+    # Select ONLY "ArchBoard" [6..15] and apply Typewriter style
+    cursor = view._inline_editor.textCursor()
+    cursor.setPosition(6)
+    cursor.setPosition(15, QTextCursor.MoveMode.KeepAnchor)
+    view._inline_editor.setTextCursor(cursor)
+    assert ctx.btn_text_bold.isChecked() is False
+    ctx.toggle_text_style("typewriter")
+    assert ctx.btn_text_typewriter.isChecked() is True
+
+    # Commit inline edit and verify persisted text_runs schema & rich HTML rendering
+    view.commit_inline_text_edit()
+    runs = g_tx.model.data.get("text_runs")
+    assert runs == [
+        {"start": 0, "end": 5, "bold": True, "underline": True},
+        {"start": 6, "end": 15, "typewriter": True},
+    ]
+
+    rich_doc = build_link_text_document(
+        g_tx.model.data["text"],
+        font_for_item(g_tx.model),
+        QColor("#0F172A"),
+        QColor("#1A73E8"),
+        320.0,
+        text_runs=runs,
+        base_bold=False,
+        base_underline=False,
+        base_typewriter=False,
+    )
+    html = rich_doc.toHtml()
+    assert "font-weight:700" in html
+    assert "text-decoration: underline" in html or "text-decoration:underline" in html
+    assert resolve_typewriter_font_family() in html
+
+    # Undo reverts partial runs cleanly
+    scene.undo_stack.undo()
+    assert not g_tx.model.data.get("text_runs")

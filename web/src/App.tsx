@@ -29,6 +29,7 @@ import {
   itemBoundingRect,
   resolveShapeFontSize,
   selectionHasMindmapConnections,
+  stripRunAttribute,
 } from './core/geometry';
 import {
   deleteStoredBoard,
@@ -252,6 +253,11 @@ export function App() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [zoom, setZoom] = useState<number>(1);
   const [histories, setHistories] = useState<Record<string, UndoHistory>>({});
+  const [inlineStyleState, setInlineStyleState] = useState<{
+    bold: boolean;
+    underline: boolean;
+    typewriter: boolean;
+  } | null>(null);
 
   // Find Bar
   const [findOpen, setFindOpen] = useState(false);
@@ -1331,6 +1337,7 @@ export function App() {
                 onInlineEditingChange={(editing) => {
                   isInlineEditingRef.current = editing;
                   if (!editing) {
+                    setInlineStyleState(null);
                     const tid = activeTabIdRef.current;
                     if (pendingResyncTabsRef.current.has(tid)) {
                       pendingResyncTabsRef.current.delete(tid);
@@ -1338,10 +1345,12 @@ export function App() {
                     }
                   }
                 }}
+                onInlineStyleStateChange={setInlineStyleState}
               />
 
               <ContextBar
                 selectedItems={selectedItems}
+                inlineStyleState={inlineStyleState}
                 onChangeColor={(hex) =>
                   mutateSelected((it) => {
                     const d = { ...it.data };
@@ -1421,6 +1430,7 @@ export function App() {
                   }, 'Change Font Size')
                 }
                 onToggleTextStyle={(styleKey) => {
+                  if (canvasRef.current?.applyInlineTextStyle(styleKey)) return;
                   const textTargets = selectedItems.filter(
                     (i) =>
                       !i.locked &&
@@ -1445,6 +1455,12 @@ export function App() {
                       (it.kind === 'shape' && ['rect', 'ellipse'].includes(String(it.data.shape_type ?? 'rect')));
                     if (!isTextBearing) return it;
                     const d: Record<string, unknown> = { ...it.data, [styleKey]: nextVal };
+                    const existingRuns = Array.isArray(it.data.text_runs) ? it.data.text_runs : [];
+                    if (existingRuns.length > 0) {
+                      const cleaned = stripRunAttribute(existingRuns, styleKey);
+                      if (cleaned.length > 0) d.text_runs = cleaned;
+                      else delete d.text_runs;
+                    }
                     const isBold = Boolean(d.bold);
                     const isItalic = Boolean(d.italic);
                     const isTw = Boolean(d.typewriter);

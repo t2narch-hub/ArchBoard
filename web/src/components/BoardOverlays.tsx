@@ -52,20 +52,14 @@ const TypewriterIcon: React.FC<{ size?: number }> = ({ size = 16 }) => (
     viewBox="0 0 24 24"
     fill="none"
     stroke="currentColor"
-    strokeWidth="1.9"
+    strokeWidth="2.15"
     strokeLinecap="round"
     strokeLinejoin="round"
     aria-hidden="true"
   >
-    <rect x="7.2" y="3.6" width="9.6" height="7" rx="1" />
-    <line x1="9.5" y1="6.2" x2="14.5" y2="6.2" />
-    <line x1="9.5" y1="8.6" x2="13.2" y2="8.6" />
-    <rect x="3.8" y="10.6" width="16.4" height="9.4" rx="2.2" />
-    <circle cx="7.4" cy="14" r="0.8" fill="currentColor" stroke="none" />
-    <circle cx="10.5" cy="14" r="0.8" fill="currentColor" stroke="none" />
-    <circle cx="13.6" cy="14" r="0.8" fill="currentColor" stroke="none" />
-    <circle cx="16.6" cy="14" r="0.8" fill="currentColor" stroke="none" />
-    <line x1="8.8" y1="17.2" x2="15.2" y2="17.2" />
+    <polyline points="5.5 8.2 5.5 5.2 18.5 5.2 18.5 8.2" />
+    <line x1="12" y1="5.2" x2="12" y2="18.8" />
+    <line x1="8.6" y1="18.8" x2="15.4" y2="18.8" />
   </svg>
 );
 import {
@@ -232,6 +226,7 @@ function safeHexInput(val: string, fallback = '#0F172A'): string {
 
 interface ContextBarProps {
   selectedItems: BoardItem[];
+  inlineStyleState?: { bold: boolean; underline: boolean; typewriter: boolean } | null;
   onChangeColor: (hex: string) => void;
   onChangeFill: (hex: string) => void;
   onChangeTextColor: (hex: string) => void;
@@ -252,6 +247,7 @@ interface ContextBarProps {
 
 export const ContextBar: React.FC<ContextBarProps> = ({
   selectedItems,
+  inlineStyleState,
   onChangeColor,
   onChangeFill,
   onChangeTextColor,
@@ -298,9 +294,17 @@ export const ContextBar: React.FC<ContextBarProps> = ({
   const curFontSize = hasText
     ? Number(textItems[0].data.font_size ?? (textItems[0].kind === 'text' ? 18 : 14))
     : 16;
-  const curBold = hasText ? Boolean(textItems[0].data.bold) : false;
-  const curUnderline = hasText ? Boolean(textItems[0].data.underline) : false;
-  const curTypewriter = hasText ? Boolean(textItems[0].data.typewriter) : false;
+  const curBold = inlineStyleState ? inlineStyleState.bold : hasText ? Boolean(textItems[0].data.bold) : false;
+  const curUnderline = inlineStyleState
+    ? inlineStyleState.underline
+    : hasText
+      ? Boolean(textItems[0].data.underline)
+      : false;
+  const curTypewriter = inlineStyleState
+    ? inlineStyleState.typewriter
+    : hasText
+      ? Boolean(textItems[0].data.typewriter)
+      : false;
   const curAlign = hasText ? resolveTextAlign(textItems[0]) : 'left';
   const curTextColor = hasText
     ? String(
@@ -464,7 +468,8 @@ export const ContextBar: React.FC<ContextBarProps> = ({
               id="btn-text-bold"
               className={`tool-btn ${curBold ? 'active' : ''}`}
               style={{ width: 32, height: 32 }}
-              title="Bold"
+              title="Bold (Ctrl+B)"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => onToggleTextStyle('bold')}
             >
               <Bold size={15} />
@@ -473,7 +478,8 @@ export const ContextBar: React.FC<ContextBarProps> = ({
               id="btn-text-underline"
               className={`tool-btn ${curUnderline ? 'active' : ''}`}
               style={{ width: 32, height: 32 }}
-              title="Underline"
+              title="Underline (Ctrl+U)"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => onToggleTextStyle('underline')}
             >
               <Underline size={15} />
@@ -483,6 +489,7 @@ export const ContextBar: React.FC<ContextBarProps> = ({
               className={`tool-btn ${curTypewriter ? 'active' : ''}`}
               style={{ width: 32, height: 32 }}
               title="Typewriter Style"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => onToggleTextStyle('typewriter')}
             >
               <TypewriterIcon size={16} />
