@@ -1449,6 +1449,7 @@ class InfiniteCanvasView(QGraphicsView):
         except Exception:
             pass
         final_text = editor.toPlainText()
+        editor.clearFocus()
         editor.hide()
         editor.setParent(None)
         editor.deleteLater()

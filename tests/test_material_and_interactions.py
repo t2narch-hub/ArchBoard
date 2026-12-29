@@ -1403,3 +1403,12 @@ def test_partial_inline_text_selection_bold_underline_typewriter(qapp, tmp_path)
     # Undo reverts partial runs cleanly
     scene.undo_stack.undo()
     assert not g_tx.model.data.get("text_runs")
+
+    # Cleanly tear down Qt widgets & flush deferred deletes before next test
+    view.inline_style_changed.disconnect(ctx.sync_inline_style_buttons)
+    ctx.close()
+    view.close()
+    ctx.deleteLater()
+    view.deleteLater()
+    qapp.processEvents()
+

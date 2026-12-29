@@ -54,3 +54,5 @@ def test_main_window_and_dialogs_smoke(qapp, tmp_path: Path, monkeypatch):
     assert picker.selected_page_indices() == [0]
 
     win.close()
+    win.deleteLater()
+    qapp.processEvents()
