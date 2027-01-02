@@ -22,10 +22,12 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QTabletEvent,
+    QTextCursor,
+    QTextOption,
     QTransform,
     QWheelEvent,
 )
-from PySide6.QtWidgets import QApplication, QFrame, QGraphicsView, QTextEdit
+from PySide6.QtWidgets import QApplication, QFrame, QGraphicsItem, QGraphicsProxyWidget, QGraphicsView, QTextEdit
 
 from archboard.canvas.items import (
     CARDINAL_PORTS,
@@ -139,6 +141,7 @@ class InfiniteCanvasView(QGraphicsView):
 
         # Inline On-Canvas Text Editor state (TextBox, Shape, StickyNote, Callout)
         self._inline_editor: QTextEdit | None = None
+        self._inline_proxy: QGraphicsProxyWidget | None = None
         self._inline_item: BaseBoardGraphicsItem | None = None
         self._inline_before: BoardItem | None = None
         self._inline_origin_w: float = 0.0
@@ -407,6 +410,27 @@ class InfiniteCanvasView(QGraphicsView):
         event.accept()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
+        if self._inline_editor is not None and self._inline_proxy is not None:
+            if event.key() == Qt.Key.Key_Escape:
+                self.commit_inline_text_edit(cancel=False)
+                event.accept()
+                return
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                if event.key() == Qt.Key.Key_B:
+                    self.apply_inline_text_style("bold")
+                    event.accept()
+                    return
+                if event.key() == Qt.Key.Key_U:
+                    self.apply_inline_text_style("underline")
+                    event.accept()
+                    return
+                if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                    self.commit_inline_text_edit(cancel=False)
+                    event.accept()
+                    return
+            super().keyPressEvent(event)
+            return
+
         if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
             self._space_panning = True
             self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
@@ -459,6 +483,9 @@ class InfiniteCanvasView(QGraphicsView):
         super().keyPressEvent(event)
 
     def keyReleaseEvent(self, event: QKeyEvent) -> None:
+        if self._inline_editor is not None and self._inline_proxy is not None:
+            super().keyReleaseEvent(event)
+            return
         if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
             self._space_panning = False
             self._panning = False
@@ -522,7 +549,16 @@ class InfiniteCanvasView(QGraphicsView):
             return
 
         if self._inline_editor is not None:
-            self.commit_inline_shape_edit()
+            if (
+                self._inline_proxy is not None
+                and event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton)
+            ):
+                scene_pt = self.mapToScene(event.position().toPoint())
+                if self._inline_proxy.contains(self._inline_proxy.mapFromScene(scene_pt)):
+                    super().mousePressEvent(event)
+                    return
+            if event.button() != Qt.MouseButton.MiddleButton:
+                self.commit_inline_shape_edit()
 
         # Middle button or Space+Left or Pan tool -> smooth pan
         if (
@@ -589,10 +625,26 @@ class InfiniteCanvasView(QGraphicsView):
 
         super().mousePressEvent(event)
 
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        if self._inline_editor is not None and self._inline_proxy is not None:
+            scene_pt = self.mapToScene(event.position().toPoint())
+            if self._inline_proxy.contains(self._inline_proxy.mapFromScene(scene_pt)):
+                super().mouseDoubleClickEvent(event)
+                return
+        super().mouseDoubleClickEvent(event)
+
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._tablet_active:
             event.accept()
             return
+
+        if self._inline_editor is not None and self._inline_proxy is not None and not self._panning:
+            scene_pt = self.mapToScene(event.position().toPoint())
+            if (event.buttons() & Qt.MouseButton.LeftButton) or self._inline_proxy.contains(
+                self._inline_proxy.mapFromScene(scene_pt)
+            ):
+                super().mouseMoveEvent(event)
+                return
 
         if self._active_handle_item is not None:
             scene_pt = self.mapToScene(event.position().toPoint())
@@ -654,6 +706,10 @@ class InfiniteCanvasView(QGraphicsView):
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if self._tablet_active:
             event.accept()
+            return
+
+        if self._inline_editor is not None and self._inline_proxy is not None and not self._panning:
+            super().mouseReleaseEvent(event)
             return
 
         if self._active_handle_item is not None:
@@ -1171,7 +1227,7 @@ class InfiniteCanvasView(QGraphicsView):
         item._inline_editing = True
         item.update()
 
-        editor = QTextEdit(self.viewport())
+        editor = QTextEdit()
         editor.setFrameShape(QFrame.Shape.NoFrame)
         editor.setAcceptRichText(False)
         editor.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -1193,7 +1249,7 @@ class InfiniteCanvasView(QGraphicsView):
         elif isinstance(item, ShapeGraphicsItem):
             editor.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
             text_col, _ = item._effective_text_colors()
-            pad_css = "2px"
+            pad_css = "0px"
         elif isinstance(item, StickyNoteItem):
             editor.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
             text_col = QColor(item.model.data.get("text_color", "#1E293B"))
@@ -1205,22 +1261,38 @@ class InfiniteCanvasView(QGraphicsView):
 
         doc_opt = editor.document().defaultTextOption()
         doc_opt.setAlignment(qt_align)
+        doc_opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         editor.document().setDefaultTextOption(doc_opt)
         editor.setAlignment(qt_align)
 
+        # Explicitly override BOTH QTextEdit and QTextEdit:focus so global themes.py padding/border never bleeds in
         editor.setStyleSheet(
-            f"QTextEdit {{"
+            f"QTextEdit, QTextEdit:focus {{"
             f"  background: transparent;"
             f"  border: none;"
+            f"  border-radius: 0px;"
+            f"  margin: 0px;"
             f"  color: {text_col.name()};"
             f"  selection-background-color: #1A73E8;"
             f"  selection-color: #FFFFFF;"
             f"  padding: {pad_css};"
             f"}}"
         )
+        editor.viewport().setStyleSheet("background: transparent;")
 
-        # Configure exact geometry & DPI-matched font BEFORE populating text so layout never jumps
+        proxy = QGraphicsProxyWidget()
+        proxy.setWidget(editor)
+        proxy.setCacheMode(QGraphicsItem.CacheMode.NoCache)
+        proxy.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
+        proxy.setZValue(1e9)
+        self.board_scene.addItem(proxy)
+
+        # Disable rubberband drag while dragging to highlight text inside the scene proxy
+        self.setDragMode(QGraphicsView.DragMode.NoDrag)
+
+        # Configure exact 1:1 scene-space font & geometry BEFORE populating text
         self._inline_editor = editor
+        self._inline_proxy = proxy
         self._reposition_inline_editor()
 
         initial_text = str(item.model.data.get("text", ""))
@@ -1244,93 +1316,91 @@ class InfiniteCanvasView(QGraphicsView):
             base_underline=bool(item.model.data.get("underline", False)),
             base_typewriter=bool(item.model.data.get("typewriter", False)),
         )
-        # Keep cursor cleanly at end or select-all matching previous UX
+        # Re-sync proxy height in case bold runs increased line height slightly
+        self._reposition_inline_editor()
+
+        # Select all anchored from End -> Start so QTextEdit NEVER scrolls Line 1 off the top!
         if initial_text:
-            editor.selectAll()
+            cur = editor.textCursor()
+            cur.movePosition(QTextCursor.MoveOperation.End)
+            cur.movePosition(QTextCursor.MoveOperation.Start, QTextCursor.MoveMode.KeepAnchor)
+            editor.setTextCursor(cur)
+        editor.verticalScrollBar().setValue(0)
+        editor.horizontalScrollBar().setValue(0)
+
         editor.textChanged.connect(self._on_inline_text_changed)
         editor.selectionChanged.connect(self._emit_inline_style_state)
         editor.cursorPositionChanged.connect(self._emit_inline_style_state)
         editor.installEventFilter(self)
         editor.viewport().installEventFilter(self)
 
-        # Immediately repaint the underlying canvas rect BEFORE showing transparent QTextEdit
-        # so SmartViewportUpdate never leaves stale painted text overlapping behind the editor
-        if self.viewport().isVisible():
-            scene_rect = item.mapToScene(item.boundingRect()).boundingRect()
-            dirty_vp = self.mapFromScene(scene_rect).boundingRect().adjusted(-16, -16, 16, 16)
-            self.viewport().repaint(dirty_vp)
-        else:
-            self.viewport().update()
+        # Repaint underlying item cleanly before focusing so zero double-text flash can appear
+        item.update()
+        self.viewport().update()
 
-        editor.show()
+        self.board_scene.setFocusItem(proxy)
         editor.setFocus(Qt.FocusReason.MouseFocusReason)
         self._emit_inline_style_state()
 
     def _reposition_inline_editor(self) -> None:
         editor = self._inline_editor
+        proxy = self._inline_proxy
         item = self._inline_item
-        if editor is None or item is None:
+        if editor is None or proxy is None or item is None:
             return
-        zoom = max(self.MIN_ZOOM, self.current_zoom())
 
         from archboard.canvas.items import font_for_item
 
-        def _scaled_editor_font(base_font: QFont, min_base_pt: float) -> QFont:
-            base_pt = base_font.pointSizeF()
-            if base_pt <= 0:
-                px = base_font.pixelSize()
-                base_pt = float(px) * 0.75 if px > 0 else min_base_pt
-            f = QFont(base_font)
-            f.setPointSizeF(max(4.0, base_pt * zoom))
-            return f
-
-        def _apply_font(scaled_font: QFont) -> None:
-            editor.setFont(scaled_font)
-            editor.document().setDefaultFont(scaled_font)
+        def _apply_scene_font(scene_font: QFont) -> None:
+            f = QFont(scene_font)
+            editor.setFont(f)
+            editor.document().setDefaultFont(f)
 
         if isinstance(item, TextBoxItem):
             inner_local = item.content_rect().adjusted(6.0, 4.0, -6.0, -4.0)
-            scene_poly = item.mapToScene(inner_local)
-            vp_rect = self.mapFromScene(scene_poly).boundingRect()
+            _apply_scene_font(item._text_font())
             if item.model.data.get("fixed_width"):
-                # Match exact inner wrap width so inline editor wraps at the same column as paint()
-                w = max(36, vp_rect.width())
-                h = max(26, vp_rect.height() + 8)
+                w = max(24.0, inner_local.width())
             else:
-                # Give slight right/bottom cushion so cursor never clips while frame expands live
-                w = max(56, vp_rect.width() + 18)
-                h = max(26, vp_rect.height() + 8)
-            editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
-            _apply_font(_scaled_editor_font(item._text_font(), 12.0))
+                w = max(56.0, inner_local.width() + 14.0)
+            doc_h = float(editor.document().size().height()) if editor.toPlainText() else 0.0
+            h = max(24.0, inner_local.height() + 4.0, doc_h + 4.0)
+            top_left_scene = item.mapToScene(inner_local.topLeft())
         elif isinstance(item, ShapeGraphicsItem):
             inner_local = shape_text_inner_rect(
                 item.content_rect(),
                 str(item.model.data.get("shape_type", "rect")),
             )
-            scene_poly = item.mapToScene(inner_local)
-            vp_rect = self.mapFromScene(scene_poly).boundingRect()
-            w = max(48, vp_rect.width())
-            h = max(28, vp_rect.height())
-            editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
             shape_font = item._adaptive_font()[0] if hasattr(item, "_adaptive_font") else font_for_item(item.model)
-            _apply_font(_scaled_editor_font(shape_font, 10.0))
+            _apply_scene_font(shape_font)
+            w = max(36.0, inner_local.width())
+            h = max(24.0, inner_local.height())
+            top_left_scene = item.mapToScene(inner_local.topLeft())
         elif isinstance(item, StickyNoteItem):
             inner_local = item.content_rect().adjusted(14.0, 18.0, -14.0, -12.0)
-            scene_poly = item.mapToScene(inner_local)
-            vp_rect = self.mapFromScene(scene_poly).boundingRect()
-            w = max(60, vp_rect.width())
-            h = max(36, vp_rect.height())
-            editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
-            _apply_font(_scaled_editor_font(font_for_item(item.model), 10.0))
+            _apply_scene_font(font_for_item(item.model))
+            w = max(48.0, inner_local.width())
+            doc_h = float(editor.document().size().height()) if editor.toPlainText() else 0.0
+            h = max(36.0, inner_local.height(), doc_h + 4.0)
+            top_left_scene = item.mapToScene(inner_local.topLeft())
         elif isinstance(item, CalloutGraphicsItem):
             _, box = item._geom()
             inner_local = box.adjusted(10.0, 6.0, -10.0, -6.0)
-            scene_poly = item.mapToScene(inner_local)
-            vp_rect = self.mapFromScene(scene_poly).boundingRect()
-            w = max(60, vp_rect.width() + 8)
-            h = max(24, vp_rect.height() + 4)
-            editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
-            _apply_font(_scaled_editor_font(font_for_item(item.model), 10.0))
+            _apply_scene_font(font_for_item(item.model))
+            w = max(48.0, inner_local.width() + 6.0)
+            h = max(24.0, inner_local.height() + 4.0)
+            top_left_scene = item.mapToScene(inner_local.topLeft())
+        else:
+            return
+
+        iw = max(24, int(math.ceil(w)))
+        ih = max(20, int(math.ceil(h)))
+        editor.setFixedSize(iw, ih)
+        proxy.setPos(top_left_scene)
+        proxy.setRotation(float(item.rotation()))
+        proxy.resize(float(iw), float(ih))
+        editor.verticalScrollBar().setValue(0)
+        editor.horizontalScrollBar().setValue(0)
 
     def _sync_inline_runs_to_model(self) -> None:
         editor = self._inline_editor
@@ -1448,9 +1518,11 @@ class InfiniteCanvasView(QGraphicsView):
         if isinstance(item, TextBoxItem):
             # Preserve scaled wrap width if manually resized; otherwise auto-expand anchored at top-left
             if item.model.data.get("fixed_width"):
-                fit_w, fit_h = compute_textbox_wrapped_size(text, item._text_font(), float(item.model.width))
+                fit_w, fit_h = compute_textbox_wrapped_size(
+                    text, item._text_font(), float(item.model.width), text_runs=runs
+                )
             else:
-                fit_w, fit_h = compute_textbox_autofit_size(text, item._text_font())
+                fit_w, fit_h = compute_textbox_autofit_size(text, item._text_font(), text_runs=runs)
             item.model.width = fit_w
             item.model.height = fit_h
             item.sync_from_model()
@@ -1539,6 +1611,7 @@ class InfiniteCanvasView(QGraphicsView):
 
     def commit_inline_text_edit(self, cancel: bool = False) -> None:
         editor = self._inline_editor
+        proxy = self._inline_proxy
         item = self._inline_item
         before = self._inline_before
         is_new = self._inline_is_new
@@ -1547,9 +1620,13 @@ class InfiniteCanvasView(QGraphicsView):
         self._sync_inline_runs_to_model()
         final_runs = copy.deepcopy(item.model.data.get("text_runs"))
         self._inline_editor = None
+        self._inline_proxy = None
         self._inline_item = None
         self._inline_before = None
         self._inline_is_new = False
+
+        if self.current_tool == "select":
+            self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
 
         try:
             editor.removeEventFilter(self)
@@ -1562,6 +1639,14 @@ class InfiniteCanvasView(QGraphicsView):
         final_text = editor.toPlainText()
         editor.clearFocus()
         editor.hide()
+        if proxy is not None:
+            try:
+                proxy.setWidget(None)
+                if proxy.scene() is self.board_scene:
+                    self.board_scene.removeItem(proxy)
+                proxy.deleteLater()
+            except RuntimeError:
+                pass
         editor.setParent(None)
         editor.deleteLater()
 
@@ -1596,25 +1681,35 @@ class InfiniteCanvasView(QGraphicsView):
             item.model.data["text_runs"] = final_runs
         else:
             item.model.data.pop("text_runs", None)
-        if isinstance(item, TextBoxItem):
-            if item.model.data.get("fixed_width"):
-                fit_w, fit_h = compute_textbox_wrapped_size(final_text, item._text_font(), float(item.model.width))
-            else:
-                fit_w, fit_h = compute_textbox_autofit_size(final_text, item._text_font())
-            item.model.width = fit_w
-            item.model.height = fit_h
-        elif isinstance(item, ShapeGraphicsItem) and final_text.strip():
-            item.model.data["text_ref_w"] = float(item.model.width)
-            item.model.data["text_ref_h"] = float(item.model.height)
-        elif isinstance(item, CalloutGraphicsItem):
-            bw, bh = compute_callout_autofit_size(
-                final_text,
-                int(item.model.data.get("font_size", 12)),
-                bold=bool(item.model.data.get("bold", False)),
-                typewriter=bool(item.model.data.get("typewriter", False)),
-            )
-            item.model.data["box_w"] = bw
-            item.model.data["box_h"] = bh
+
+        text_unchanged = (
+            not is_new
+            and before is not None
+            and final_text == str(before.data.get("text", ""))
+            and (final_runs or None) == (before.data.get("text_runs") or None)
+        )
+        if not text_unchanged:
+            if isinstance(item, TextBoxItem):
+                if item.model.data.get("fixed_width"):
+                    fit_w, fit_h = compute_textbox_wrapped_size(
+                        final_text, item._text_font(), float(item.model.width), text_runs=final_runs
+                    )
+                else:
+                    fit_w, fit_h = compute_textbox_autofit_size(final_text, item._text_font(), text_runs=final_runs)
+                item.model.width = fit_w
+                item.model.height = fit_h
+            elif isinstance(item, ShapeGraphicsItem) and final_text.strip():
+                item.model.data["text_ref_w"] = float(item.model.width)
+                item.model.data["text_ref_h"] = float(item.model.height)
+            elif isinstance(item, CalloutGraphicsItem):
+                bw, bh = compute_callout_autofit_size(
+                    final_text,
+                    int(item.model.data.get("font_size", 12)),
+                    bold=bool(item.model.data.get("bold", False)),
+                    typewriter=bool(item.model.data.get("typewriter", False)),
+                )
+                item.model.data["box_w"] = bw
+                item.model.data["box_h"] = bh
 
         item.sync_from_model()
         item.update()

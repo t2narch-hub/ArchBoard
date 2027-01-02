@@ -687,6 +687,8 @@ def compute_textbox_autofit_size(
     font: QFont,
     min_w: float = 64.0,
     min_h: float = 34.0,
+    *,
+    text_runs: Any = None,
 ) -> tuple[float, float]:
     """Compute exact bounding box (width, height) for a TextBoxItem to fit typed text tightly without clipping."""
     fm = QFontMetricsF(font)
@@ -705,6 +707,16 @@ def compute_textbox_autofit_size(
     doc.setDefaultFont(font)
     doc.setTextWidth(-1.0)
     doc.setPlainText(text)
+    if text_runs:
+        apply_text_runs_to_qtextdocument(
+            doc,
+            text_runs,
+            base_weight=QFont.Weight.Normal,
+            base_bold=font.bold(),
+            base_underline=font.underline(),
+            base_typewriter=font.family().lower()
+            in {resolve_typewriter_font_family().lower(), "american typewriter", "aleo", "courier new"},
+        )
 
     content_w = max(max_line_w, float(doc.idealWidth()))
     content_h = max(len(lines) * lh, float(doc.size().height()))
@@ -719,6 +731,8 @@ def compute_textbox_wrapped_size(
     target_w: float,
     min_w: float = 48.0,
     min_h: float = 34.0,
+    *,
+    text_runs: Any = None,
 ) -> tuple[float, float]:
     """Compute bounding box (width, height) for a TextBoxItem wrapped to `target_w` so text never clips."""
     fm = QFontMetricsF(font)
@@ -730,7 +744,7 @@ def compute_textbox_wrapped_size(
     if not text:
         return round(box_w, 1), round(base_min_h, 1)
 
-    inner_w = max(16.0, box_w - pad_x - 1.0)
+    inner_w = max(16.0, box_w - pad_x)
     doc = QTextDocument()
     doc.setDocumentMargin(0.0)
     doc.setDefaultFont(font)
@@ -739,6 +753,16 @@ def compute_textbox_wrapped_size(
     doc.setDefaultTextOption(opt)
     doc.setTextWidth(inner_w)
     doc.setPlainText(text)
+    if text_runs:
+        apply_text_runs_to_qtextdocument(
+            doc,
+            text_runs,
+            base_weight=QFont.Weight.Normal,
+            base_bold=font.bold(),
+            base_underline=font.underline(),
+            base_typewriter=font.family().lower()
+            in {resolve_typewriter_font_family().lower(), "american typewriter", "aleo", "courier new"},
+        )
 
     doc_h = float(doc.size().height())
     line_count = max(

@@ -1443,9 +1443,10 @@ def test_inline_text_edit_focused_zoom_and_wheel_interception(qapp, tmp_path) ->
 
     view.start_inline_text_edit(g_st)
     assert view._inline_editor is not None
+    assert view._inline_proxy is not None
     assert g_st._inline_editing is True
-    # Font scales cleanly via pointSizeF * zoom (no HiDPI pixelSize jump)
-    assert abs(view._inline_editor.font().pointSizeF() - 14.0 * view.current_zoom()) < 0.25
+    # Scene-space QGraphicsProxyWidget keeps exact 1:1 scene font size (zoomed natively by QGraphicsView!)
+    assert abs(view._inline_editor.font().pointSizeF() - 14.0) < 0.1
 
     item_center = view._inline_edit_scene_center()
     assert item_center is not None
@@ -1470,11 +1471,12 @@ def test_inline_text_edit_focused_zoom_and_wheel_interception(qapp, tmp_path) ->
     after_vp = view.mapFromScene(item_center)
     assert abs(after_vp.x() - before_vp.x()) <= 3.0
     assert abs(after_vp.y() - before_vp.y()) <= 3.0
-    # Inline editor font scaled up proportionally with zoom
-    assert abs(view._inline_editor.font().pointSizeF() - 14.0 * view.current_zoom()) < 0.25
+    # Scene-space font remains exact 14.0pt while QGraphicsView scales the proxy with the exact same transform
+    assert abs(view._inline_editor.font().pointSizeF() - 14.0) < 0.1
 
     view.commit_inline_text_edit()
     assert g_st._inline_editing is False
+    assert view._inline_proxy is None
     view.close()
     view.deleteLater()
     qapp.processEvents()
@@ -1591,6 +1593,85 @@ def test_unselected_neighbor_never_steals_selected_scale_handle(qapp, tmp_path) 
     view.close()
     view.deleteLater()
     qapp.processEvents()
+
+
+def test_inline_editor_matches_canvas_layout_zero_overflow_at_zoom(qapp, tmp_path) -> None:
+    from PySide6.QtGui import QColor, QFont
+    from archboard.canvas.items import build_link_text_document, compute_textbox_wrapped_size
+    from archboard.canvas.scene import BoardScene
+    from archboard.canvas.view import InfiniteCanvasView
+    from archboard.core.models import BoardDocument, BoardItem
+
+    sample_text = (
+        "Đài quan sát Núi Voi (Xiangshan Viewing Platform / 象山親山步道)\n"
+        "Sàn gỗ ngắm cảnh nổi tiếng nằm trên đường mòn leo Núi Voi (Elephant Mountain), "
+        "nơi có góc nhìn trực diện ra tòa tháp Taipei 101 và toàn cảnh khu Xinyi.\n"
+        "- Địa chỉ: Lane 342, Alley 22, Section 5, Xinyi Rd, Xinyi District, Taipei "
+        "(cách ga MRT Xiangshan Exit 2 khoảng 10 phút đi bộ tới chân núi)\n"
+        "- Giờ mở cửa: Mở cửa cả ngày (24/24)\n"
+        "- Giá tham khảo: Miễn phí vào cổng\n"
+        "- Điểm cộng / lưu ý: Ngắm hoàng hôn và thành phố lên đèn rất đẹp, "
+        "nhưng đường lên là dốc đứng và nhiều bậc thang, không đẩy được xe nôi "
+        "và có nhiều muỗi—nếu đi cùng bé 3 tuổi bạn nên mang theo địu."
+    )
+    runs = [{"start": 0, "end": 64, "bold": True}]
+    box_w = 680.0
+    fit_w, fit_h = compute_textbox_wrapped_size(sample_text, QFont("Segoe UI", 18), box_w, text_runs=runs)
+
+    doc = BoardDocument(name="1:1 Inline Parity")
+    scene = BoardScene(doc, tmp_path)
+    view = InfiniteCanvasView(scene)
+    view.resize(1200, 800)
+    view.show()
+    qapp.processEvents()
+    view.set_zoom(1.32)
+
+    tb = BoardItem(
+        id="tb_vn",
+        kind="text",
+        x=40.0,
+        y=40.0,
+        width=fit_w,
+        height=fit_h,
+        data={
+            "text": sample_text,
+            "font_size": 18,
+            "color": "#0F172A",
+            "fixed_width": True,
+            "text_runs": runs,
+        },
+    )
+    scene.push_add_command([tb], "Add Multi-line VN/CJK Text")
+    g_tb = scene.graphics_items["tb_vn"]
+
+    # Reference canvas rich-text document height
+    ref_doc = build_link_text_document(
+        sample_text,
+        g_tb._text_font(),
+        QColor("#0F172A"),
+        QColor("#1A73E8"),
+        fit_w - 12.0,
+        text_runs=runs,
+    )
+
+    view.start_inline_text_edit(g_tb)
+    qapp.processEvents()
+    assert view._inline_editor is not None
+    assert view._inline_proxy is not None
+    # Exact 1:1 scene-space font & document height parity with canvas paint (zero zoom inflation!)
+    assert abs(view._inline_editor.font().pointSizeF() - 18.0) < 0.1
+    assert abs(view._inline_editor.document().size().height() - ref_doc.size().height()) <= 1.0
+    # Top line NEVER scrolled off top edge when select-all opens
+    assert view._inline_editor.verticalScrollBar().value() == 0
+    assert view._inline_editor.verticalScrollBar().maximum() == 0
+
+    view.commit_inline_text_edit()
+    assert g_tb.model.width == fit_w
+    assert g_tb.model.height == fit_h
+    view.close()
+    view.deleteLater()
+    qapp.processEvents()
+
 
 
 
