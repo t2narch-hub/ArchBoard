@@ -953,6 +953,7 @@ class BaseBoardGraphicsItem(QGraphicsObject):
         self._resize_geometry_only: bool = False
         self._frame_children_before: list[tuple[str, BoardItem, QPointF]] = []
         self._drag_group: list[tuple["BaseBoardGraphicsItem", BoardItem, QPointF]] = []
+        self._drag_started: bool = False
         self._ctrl_dup_armed: bool = False
         self._ctrl_dup_sources: list[BoardItem] = []
         self._ctrl_dup_active: list[tuple["BaseBoardGraphicsItem", BoardItem, QPointF]] = []
@@ -1205,6 +1206,7 @@ class BaseBoardGraphicsItem(QGraphicsObject):
                     return
 
                 super().mousePressEvent(event)
+                self._drag_started = False
                 self._drag_start_scene = event.scenePos()
                 self._before_snapshot = copy.deepcopy(self.model)
                 self._capture_drag_group()
@@ -1357,6 +1359,13 @@ class BaseBoardGraphicsItem(QGraphicsObject):
 
         if self._drag_group and self._drag_start_scene is not None and not self.model.locked:
             delta = event.scenePos() - self._drag_start_scene
+            if not self._drag_started:
+                views = self.board_scene.views()
+                zoom = max(0.25, float(views[0].transform().m11())) if views else 1.0
+                if math.hypot(delta.x(), delta.y()) * zoom < 4.0:
+                    event.accept()
+                    return
+                self._drag_started = True
             alt_free = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
             moving_ids = {g.item_id for g, _, _ in self._drag_group}
             self._apply_aligned_drag(self._drag_group, delta, moving_ids, alt_free)
@@ -1612,6 +1621,7 @@ class BaseBoardGraphicsItem(QGraphicsObject):
             before_list = [snap for _, snap, _ in self._drag_group]
             after_list = [copy.deepcopy(g.model) for g, _, _ in self._drag_group]
             self._drag_group = []
+            self._drag_started = False
             self._before_snapshot = None
             self._drag_start_scene = None
             if any(b.to_dict() != a.to_dict() for b, a in zip(before_list, after_list)):

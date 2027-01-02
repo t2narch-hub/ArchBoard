@@ -1412,3 +1412,71 @@ def test_partial_inline_text_selection_bold_underline_typewriter(qapp, tmp_path)
     view.deleteLater()
     qapp.processEvents()
 
+
+def test_inline_text_edit_focused_zoom_and_wheel_interception(qapp, tmp_path) -> None:
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from archboard.canvas.scene import BoardScene
+    from archboard.canvas.view import InfiniteCanvasView
+    from archboard.core.models import BoardDocument, BoardItem
+
+    doc = BoardDocument(name="Inline Zoom Focus Test")
+    scene = BoardScene(doc, tmp_path)
+    view = InfiniteCanvasView(scene)
+    view.resize(1000, 700)
+    view.show()
+    qapp.processEvents()
+    view.centerOn(0.0, 0.0)
+
+    # Place a Sticky Note off-center at (120, 40) -> center (230, 130), comfortably inside viewport safe zone
+    sticky = BoardItem(
+        id="st_zoom",
+        kind="sticky",
+        x=120,
+        y=40,
+        width=220,
+        height=180,
+        data={"text": "Line 1\nLine 2\nLine 3", "font_size": 14},
+    )
+    scene.push_add_command([sticky], "Add Sticky")
+    g_st = scene.graphics_items["st_zoom"]
+
+    view.start_inline_text_edit(g_st)
+    assert view._inline_editor is not None
+    assert g_st._inline_editing is True
+    # Font scales cleanly via pointSizeF * zoom (no HiDPI pixelSize jump)
+    assert abs(view._inline_editor.font().pointSizeF() - 14.0 * view.current_zoom()) < 0.25
+
+    item_center = view._inline_edit_scene_center()
+    assert item_center is not None
+    before_vp = view.mapFromScene(item_center)
+
+    # Simulate mouse wheel scroll inside the QTextEdit viewport -> must zoom focused on the sticky note!
+    wheel_ev = QWheelEvent(
+        QPointF(20.0, 20.0),
+        QPointF(20.0, 20.0),
+        QPoint(0, 0),
+        QPoint(0, 120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    handled = view.eventFilter(view._inline_editor.viewport(), wheel_ev)
+    assert handled is True
+    assert view.current_zoom() > 1.10
+
+    # After zooming in, the edited sticky note center remains anchored at its exact screen spot (not drifted off-screen!)
+    after_vp = view.mapFromScene(item_center)
+    assert abs(after_vp.x() - before_vp.x()) <= 3.0
+    assert abs(after_vp.y() - before_vp.y()) <= 3.0
+    # Inline editor font scaled up proportionally with zoom
+    assert abs(view._inline_editor.font().pointSizeF() - 14.0 * view.current_zoom()) < 0.25
+
+    view.commit_inline_text_edit()
+    assert g_st._inline_editing is False
+    view.close()
+    view.deleteLater()
+    qapp.processEvents()
+
+

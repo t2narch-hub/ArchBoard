@@ -510,5 +510,33 @@ describe('ArchBoard Web Google Drive session persistence', () => {
     expect(archSeg?.bold).toBe(false);
     expect(urlSeg?.url).toBe('https://arch.io');
   });
+
+  it('anchors inline-edit zoom on the active text item center and gently brings edge items into view', async () => {
+    const geom = await import('../geometry');
+    const sticky = makeItem({ id: 'st_z', kind: 'sticky', x: 100, y: 50, width: 200, height: 180 });
+    const center = geom.inlineEditWorldCenter(sticky);
+    expect(center).toEqual({ x: 200, y: 140 });
+
+    // Item comfortably inside viewport (1000x700): screen pos is (700, 490)
+    const curVp = { cx: 0, cy: 0, zoom: 1.0, width: 1000, height: 700 };
+    const beforeScreenX = (center.x - curVp.cx) * curVp.zoom + curVp.width * 0.5;
+    const beforeScreenY = (center.y - curVp.cy) * curVp.zoom + curVp.height * 0.5;
+
+    const zoomedIn = geom.computeInlineFocusedZoom(curVp, center, 1.5);
+    expect(zoomedIn.zoom).toBeCloseTo(1.5, 5);
+    const afterScreenX = (center.x - zoomedIn.cx) * zoomedIn.zoom + curVp.width * 0.5;
+    const afterScreenY = (center.y - zoomedIn.cy) * zoomedIn.zoom + curVp.height * 0.5;
+    // Item center stays pinned at its exact screen coordinates (zero drift toward cursor!)
+    expect(afterScreenX).toBeCloseTo(beforeScreenX, 3);
+    expect(afterScreenY).toBeCloseTo(beforeScreenY, 3);
+
+    // Item near far right edge (screenX = 950 > 820) gently pulls closer to viewport center on zoom-in
+    const edgeCenter = { x: 450, y: 0 };
+    const edgeZoomed = geom.computeInlineFocusedZoom(curVp, edgeCenter, 1.5);
+    const edgeAfterX = (edgeCenter.x - edgeZoomed.cx) * edgeZoomed.zoom + curVp.width * 0.5;
+    expect(edgeAfterX).toBeLessThan(950);
+    expect(edgeAfterX).toBeGreaterThan(500);
+  });
 });
+
 

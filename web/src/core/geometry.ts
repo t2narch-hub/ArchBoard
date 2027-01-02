@@ -1898,3 +1898,49 @@ export function arrangeMindmapLayout(
   const nextItems = doc.items.map((it) => updatedMap.get(it.id) ?? it);
   return { items: nextItems, changed: movedIds.size > 0, movedIds };
 }
+
+export function inlineEditWorldCenter(item: BoardItem): Point {
+  if (item.kind === 'callout') {
+    const bp = (item.data.box_pt as [number, number] | undefined) ?? [item.x + 120, item.y - 60];
+    const bw = Number(item.data.box_w ?? 190);
+    const bh = Number(item.data.box_h ?? 64);
+    return { x: bp[0] + bw * 0.5, y: bp[1] + bh * 0.5 };
+  }
+  return { x: item.x + item.width * 0.5, y: item.y + item.height * 0.5 };
+}
+
+/**
+ * Compute next viewport (cx, cy, zoom) anchored on the active text item being edited
+ * rather than drifting toward the mouse cursor. When zooming in on an edge-hugging box,
+ * softly pulls it into the comfortable inner viewport region.
+ */
+export function computeInlineFocusedZoom(
+  curVp: { cx: number; cy: number; zoom: number; width: number; height: number },
+  anchorWorld: Point,
+  factor: number,
+  minZoom = 0.08,
+  maxZoom = 8.0,
+): { cx: number; cy: number; zoom: number } {
+  const nextZoom = Math.max(minZoom, Math.min(maxZoom, curVp.zoom * factor));
+  const anchorScreenX = (anchorWorld.x - curVp.cx) * curVp.zoom + curVp.width * 0.5;
+  const anchorScreenY = (anchorWorld.y - curVp.cy) * curVp.zoom + curVp.height * 0.5;
+
+  let targetScreenX = anchorScreenX;
+  let targetScreenY = anchorScreenY;
+
+  if (nextZoom > curVp.zoom) {
+    const mx = curVp.width * 0.18;
+    const my = curVp.height * 0.18;
+    if (targetScreenX < mx || targetScreenX > curVp.width - mx) {
+      targetScreenX += (curVp.width * 0.5 - targetScreenX) * 0.25;
+    }
+    if (targetScreenY < my || targetScreenY > curVp.height - my) {
+      targetScreenY += (curVp.height * 0.5 - targetScreenY) * 0.25;
+    }
+  }
+
+  const nextCx = anchorWorld.x - (targetScreenX - curVp.width * 0.5) / nextZoom;
+  const nextCy = anchorWorld.y - (targetScreenY - curVp.height * 0.5) / nextZoom;
+  return { cx: nextCx, cy: nextCy, zoom: nextZoom };
+}
+

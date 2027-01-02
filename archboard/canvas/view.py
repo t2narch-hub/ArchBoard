@@ -187,7 +187,61 @@ class InfiniteCanvasView(QGraphicsView):
     def current_zoom(self) -> float:
         return float(self.transform().m11())
 
+    def _inline_edit_scene_center(self) -> QPointF | None:
+        item = getattr(self, "_inline_item", None)
+        if item is None:
+            return None
+        if isinstance(item, CalloutGraphicsItem):
+            _, box = item._geom()
+            return item.mapToScene(box.center())
+        return item.mapToScene(item.content_rect().center())
+
+    def _zoom_anchored_on_inline_item(self, target_zoom: float) -> None:
+        """Zoom anchored on the active text item being edited instead of drifting toward the mouse cursor."""
+        target_zoom = max(self.MIN_ZOOM, min(self.MAX_ZOOM, target_zoom))
+        cur = self.current_zoom()
+        if cur <= 0:
+            return
+        anchor_scene = self._inline_edit_scene_center()
+        if anchor_scene is None:
+            return
+
+        vw = max(1.0, float(self.viewport().width()))
+        vh = max(1.0, float(self.viewport().height()))
+        vp_pt = QPointF(self.mapFromScene(anchor_scene))
+        target_vp = QPointF(vp_pt)
+
+        # On zoom-in, softly pull edge-hugging text boxes toward comfortable central view
+        if target_zoom > cur:
+            mx = vw * 0.18
+            my = vh * 0.18
+            if target_vp.x() < mx or target_vp.x() > vw - mx:
+                target_vp.setX(target_vp.x() + (vw * 0.5 - target_vp.x()) * 0.25)
+            if target_vp.y() < my or target_vp.y() > vh - my:
+                target_vp.setY(target_vp.y() + (vh * 0.5 - target_vp.y()) * 0.25)
+
+        prev_anchor = self.transformationAnchor()
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
+        try:
+            factor = target_zoom / cur
+            self.scale(factor, factor)
+            actual = self.current_zoom()
+            if actual > 0:
+                new_cx = anchor_scene.x() - (target_vp.x() - vw * 0.5) / actual
+                new_cy = anchor_scene.y() - (target_vp.y() - vh * 0.5) / actual
+                self.centerOn(new_cx, new_cy)
+        finally:
+            self.setTransformationAnchor(prev_anchor)
+
+        self._save_viewport_to_doc()
+        self._reposition_inline_editor()
+        self.viewport().update()
+        self.zoom_changed.emit(self.current_zoom())
+
     def set_zoom(self, target_zoom: float) -> None:
+        if getattr(self, "_inline_editor", None) is not None and getattr(self, "_inline_item", None) is not None:
+            self._zoom_anchored_on_inline_item(target_zoom)
+            return
         target_zoom = max(self.MIN_ZOOM, min(self.MAX_ZOOM, target_zoom))
         cur = self.current_zoom()
         if cur <= 0:
@@ -1096,6 +1150,8 @@ class InfiniteCanvasView(QGraphicsView):
         editor.setAcceptRichText(False)
         editor.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         editor.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        editor.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        editor.viewport().setAutoFillBackground(False)
         editor.document().setDocumentMargin(0.0)
 
         from archboard.canvas.items import resolve_text_align
@@ -1136,6 +1192,11 @@ class InfiniteCanvasView(QGraphicsView):
             f"  padding: {pad_css};"
             f"}}"
         )
+
+        # Configure exact geometry & DPI-matched font BEFORE populating text so layout never jumps
+        self._inline_editor = editor
+        self._reposition_inline_editor()
+
         initial_text = str(item.model.data.get("text", ""))
         editor.setPlainText(initial_text)
         editor.selectAll()
@@ -1144,9 +1205,6 @@ class InfiniteCanvasView(QGraphicsView):
             cursor = editor.textCursor()
             cursor.clearSelection()
             editor.setTextCursor(cursor)
-
-        self._inline_editor = editor
-        self._reposition_inline_editor()
 
         # Apply existing partial inline runs AFTER base font is configured
         from archboard.canvas.items import apply_text_runs_to_qtextdocument
@@ -1167,6 +1225,16 @@ class InfiniteCanvasView(QGraphicsView):
         editor.selectionChanged.connect(self._emit_inline_style_state)
         editor.cursorPositionChanged.connect(self._emit_inline_style_state)
         editor.installEventFilter(self)
+        editor.viewport().installEventFilter(self)
+
+        # Immediately repaint the underlying canvas rect BEFORE showing transparent QTextEdit
+        # so SmartViewportUpdate never leaves stale painted text overlapping behind the editor
+        if self.viewport().isVisible():
+            scene_rect = item.mapToScene(item.boundingRect()).boundingRect()
+            dirty_vp = self.mapFromScene(scene_rect).boundingRect().adjusted(-16, -16, 16, 16)
+            self.viewport().repaint(dirty_vp)
+        else:
+            self.viewport().update()
 
         editor.show()
         editor.setFocus(Qt.FocusReason.MouseFocusReason)
@@ -1177,15 +1245,22 @@ class InfiniteCanvasView(QGraphicsView):
         item = self._inline_item
         if editor is None or item is None:
             return
-        zoom = max(0.25, self.current_zoom())
+        zoom = max(self.MIN_ZOOM, self.current_zoom())
 
         from archboard.canvas.items import font_for_item
 
-        def _scaled_editor_font(base_font: QFont, min_base_px: float) -> QFont:
-            px_size = max(9, int(round(max(min_base_px, float(QFontInfo(base_font).pixelSize())) * zoom)))
+        def _scaled_editor_font(base_font: QFont, min_base_pt: float) -> QFont:
+            base_pt = base_font.pointSizeF()
+            if base_pt <= 0:
+                px = base_font.pixelSize()
+                base_pt = float(px) * 0.75 if px > 0 else min_base_pt
             f = QFont(base_font)
-            f.setPixelSize(px_size)
+            f.setPointSizeF(max(4.0, base_pt * zoom))
             return f
+
+        def _apply_font(scaled_font: QFont) -> None:
+            editor.setFont(scaled_font)
+            editor.document().setDefaultFont(scaled_font)
 
         if isinstance(item, TextBoxItem):
             inner_local = item.content_rect().adjusted(6.0, 4.0, -6.0, -4.0)
@@ -1200,7 +1275,7 @@ class InfiniteCanvasView(QGraphicsView):
                 w = max(56, vp_rect.width() + 18)
                 h = max(26, vp_rect.height() + 8)
             editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
-            editor.setFont(_scaled_editor_font(item._text_font(), 12.0))
+            _apply_font(_scaled_editor_font(item._text_font(), 12.0))
         elif isinstance(item, ShapeGraphicsItem):
             inner_local = shape_text_inner_rect(
                 item.content_rect(),
@@ -1211,7 +1286,8 @@ class InfiniteCanvasView(QGraphicsView):
             w = max(48, vp_rect.width())
             h = max(28, vp_rect.height())
             editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
-            editor.setFont(_scaled_editor_font(font_for_item(item.model), 10.0))
+            shape_font = item._adaptive_font()[0] if hasattr(item, "_adaptive_font") else font_for_item(item.model)
+            _apply_font(_scaled_editor_font(shape_font, 10.0))
         elif isinstance(item, StickyNoteItem):
             inner_local = item.content_rect().adjusted(14.0, 18.0, -14.0, -12.0)
             scene_poly = item.mapToScene(inner_local)
@@ -1219,7 +1295,7 @@ class InfiniteCanvasView(QGraphicsView):
             w = max(60, vp_rect.width())
             h = max(36, vp_rect.height())
             editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
-            editor.setFont(_scaled_editor_font(font_for_item(item.model), 10.0))
+            _apply_font(_scaled_editor_font(font_for_item(item.model), 10.0))
         elif isinstance(item, CalloutGraphicsItem):
             _, box = item._geom()
             inner_local = box.adjusted(10.0, 6.0, -10.0, -6.0)
@@ -1228,7 +1304,7 @@ class InfiniteCanvasView(QGraphicsView):
             w = max(60, vp_rect.width() + 8)
             h = max(24, vp_rect.height() + 4)
             editor.setGeometry(vp_rect.left(), vp_rect.top(), w, h)
-            editor.setFont(_scaled_editor_font(font_for_item(item.model), 10.0))
+            _apply_font(_scaled_editor_font(font_for_item(item.model), 10.0))
 
     def _sync_inline_runs_to_model(self) -> None:
         editor = self._inline_editor
@@ -1400,27 +1476,35 @@ class InfiniteCanvasView(QGraphicsView):
 
     def eventFilter(self, obj, event) -> bool:
         editor = getattr(self, "_inline_editor", None)
-        if editor is not None and obj is editor:
-            if event.type() == QEvent.Type.KeyPress:
-                if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-                    if event.key() == Qt.Key.Key_B:
-                        self.apply_inline_text_style("bold")
+        if editor is not None and (obj is editor or obj is editor.viewport()):
+            if event.type() == QEvent.Type.Wheel:
+                delta = event.angleDelta().y()
+                if delta != 0:
+                    factor = 1.15 if delta > 0 else (1.0 / 1.15)
+                    self.zoom_by(factor)
+                event.accept()
+                return True
+            if obj is editor:
+                if event.type() == QEvent.Type.KeyPress:
+                    if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                        if event.key() == Qt.Key.Key_B:
+                            self.apply_inline_text_style("bold")
+                            return True
+                        if event.key() == Qt.Key.Key_U:
+                            self.apply_inline_text_style("underline")
+                            return True
+                    if event.key() == Qt.Key.Key_Escape:
+                        self.commit_inline_text_edit(cancel=False)
                         return True
-                    if event.key() == Qt.Key.Key_U:
-                        self.apply_inline_text_style("underline")
+                    if (
+                        event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                        and (event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+                    ):
+                        self.commit_inline_text_edit(cancel=False)
                         return True
-                if event.key() == Qt.Key.Key_Escape:
+                elif event.type() == QEvent.Type.FocusOut:
                     self.commit_inline_text_edit(cancel=False)
-                    return True
-                if (
-                    event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
-                    and (event.modifiers() & Qt.KeyboardModifier.ControlModifier)
-                ):
-                    self.commit_inline_text_edit(cancel=False)
-                    return True
-            elif event.type() == QEvent.Type.FocusOut:
-                self.commit_inline_text_edit(cancel=False)
-                return False
+                    return False
         return super().eventFilter(obj, event)
 
     def commit_inline_shape_edit(self, cancel: bool = False) -> None:
@@ -1443,6 +1527,7 @@ class InfiniteCanvasView(QGraphicsView):
 
         try:
             editor.removeEventFilter(self)
+            editor.viewport().removeEventFilter(self)
             editor.textChanged.disconnect(self._on_inline_text_changed)
             editor.selectionChanged.disconnect(self._emit_inline_style_state)
             editor.cursorPositionChanged.disconnect(self._emit_inline_style_state)
@@ -1461,11 +1546,14 @@ class InfiniteCanvasView(QGraphicsView):
                     self.board_scene.undo_stack.undo()
                 else:
                     self.board_scene.apply_item_delete(item.item_id)
+                self.viewport().update()
                 return
             if before is not None:
                 item.model = copy.deepcopy(before)
                 item.sync_from_model()
                 self.board_scene.update_connectors_for(item.item_id)
+            item.update()
+            self.viewport().update()
             return
 
         # Discard brand-new empty TextBox cleanly so invisible ghost text boxes aren't left behind
@@ -1474,6 +1562,7 @@ class InfiniteCanvasView(QGraphicsView):
                 self.board_scene.undo_stack.undo()
             else:
                 self.board_scene.apply_item_delete(item.item_id)
+            self.viewport().update()
             return
 
         item.model.data["text"] = final_text
@@ -1502,7 +1591,9 @@ class InfiniteCanvasView(QGraphicsView):
             item.model.data["box_h"] = bh
 
         item.sync_from_model()
+        item.update()
         self.board_scene.update_connectors_for(item.item_id)
+        self.viewport().update()
 
         cmd_label = {
             "text": "Edit Text",

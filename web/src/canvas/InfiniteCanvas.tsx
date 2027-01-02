@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
@@ -24,8 +25,9 @@ import {
   Point,
   Rect,
   StrokePoint,
-  buildCssFont,
+  TYPEWRITER_FONT_FAMILY,
   cardinalPortPoint,
+  computeInlineFocusedZoom,
   computeMoveSnap,
   computeResizeSnap,
   computeShapeAutofitSize,
@@ -37,6 +39,7 @@ import {
   findNearestConnectPort,
   hitTestHyperlink,
   hitTestItem,
+  inlineEditWorldCenter,
   InlineStyleKey,
   TextStyleRun,
   computeStickyAutofitHeight,
@@ -289,8 +292,8 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     }
   }, [doc.items]);
 
-  // High-DPI Canvas Render Loop
-  useEffect(() => {
+  // High-DPI Synchronous Canvas Render (useLayoutEffect guarantees 0-frame mismatch with inline DOM editor!)
+  useLayoutEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -303,29 +306,26 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const raf = requestAnimationFrame(() => {
-      ctx.save();
-      ctx.scale(dpr, dpr);
-      renderBoardCanvas(
-        ctx,
-        { cx: vp.cx, cy: vp.cy, zoom: vp.zoom, width: size.width, height: size.height },
-        doc,
-        imageCacheRef.current,
-        {
-          selectedIds,
-          inlineEditItemId: inlineEdit?.itemId ?? null,
-          marqueeRect,
-          alignGuides,
-          findMatches,
-          activeFindIndex,
-          hoverConnectDot,
-          draftConnector,
-          eraserCursor,
-        },
-      );
-      ctx.restore();
-    });
-    return () => cancelAnimationFrame(raf);
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    renderBoardCanvas(
+      ctx,
+      { cx: vp.cx, cy: vp.cy, zoom: vp.zoom, width: size.width, height: size.height },
+      doc,
+      imageCacheRef.current,
+      {
+        selectedIds,
+        inlineEditItemId: inlineEdit?.itemId ?? null,
+        marqueeRect,
+        alignGuides,
+        findMatches,
+        activeFindIndex,
+        hoverConnectDot,
+        draftConnector,
+        eraserCursor,
+      },
+    );
+    ctx.restore();
   }, [
     doc,
     vp,
@@ -455,6 +455,15 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         updateViewport({ ...vpRef.current, zoom: 1 });
       },
       stepZoom(factor: number) {
+        const activeEdit = inlineEditRef.current;
+        if (activeEdit) {
+          const editingItem = docRef.current.items.find((i) => i.id === activeEdit.itemId && !i.deleted);
+          if (editingItem) {
+            const curVp = { ...vpRef.current, width: sizeRef.current.width, height: sizeRef.current.height };
+            updateViewport(computeInlineFocusedZoom(curVp, inlineEditWorldCenter(editingItem), factor));
+            return;
+          }
+        }
         updateViewport({ ...vpRef.current, zoom: vpRef.current.zoom * factor });
       },
       zoomToRect(rect: Rect) {
@@ -721,6 +730,30 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         return;
       }
 
+      // If user opened inline edit and closed without modifying text or styles, keep exact frame untouched
+      const prevBase = getItemBaseStyle(item);
+      const prevNormRuns = normalizeTextRuns(
+        item.data.text_runs,
+        String(item.data.text ?? '').length,
+        prevBase.bold,
+        prevBase.underline,
+        prevBase.typewriter,
+      );
+      const nextNormRunsCheck = normalizeTextRuns(
+        finalRuns,
+        finalText.length,
+        prevBase.bold,
+        prevBase.underline,
+        prevBase.typewriter,
+      );
+      if (
+        !active.isNew &&
+        finalText === String(item.data.text ?? '') &&
+        JSON.stringify(nextNormRunsCheck) === JSON.stringify(prevNormRuns)
+      ) {
+        return;
+      }
+
       const nextItems = curDoc.items.map((it) => {
         if (it.id !== active.itemId) return it;
         const base = getItemBaseStyle(it);
@@ -826,29 +859,34 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         isNew,
         beforeDoc,
       });
-      setTimeout(() => {
-        const el = inlineEditorRef.current;
-        if (el && inlineEditRef.current?.sessionId === sessionId) {
-          renderTextRunsToElement(el, initialText, initialRuns, base);
-          el.focus();
-          if (!isNew && initialText) {
-            selectAllInElement(el);
-          }
-          const st = resolveStyleAtRange(
-            initialRuns,
-            initialText.length,
-            0,
-            initialText.length,
-            base.bold,
-            base.underline,
-            base.typewriter,
-          );
-          onInlineStyleStateChangeRef.current?.(st);
-        }
-      }, 10);
     },
     [commitInlineEdit, getItemBaseStyle],
   );
+
+  // Synchronously populate & focus inline DOM editor BEFORE first paint (zero overlap/flash!)
+  useLayoutEffect(() => {
+    if (!inlineEdit) return;
+    const el = inlineEditorRef.current;
+    if (!el || inlineEditRef.current?.sessionId !== inlineEdit.sessionId) return;
+    const item = docRef.current.items.find((i) => i.id === inlineEdit.itemId);
+    if (!item) return;
+    const base = getItemBaseStyle(item);
+    renderTextRunsToElement(el, inlineEdit.initialText, inlineEdit.initialRuns, base);
+    el.focus({ preventScroll: true });
+    if (!inlineEdit.isNew && inlineEdit.initialText) {
+      selectAllInElement(el);
+    }
+    const st = resolveStyleAtRange(
+      inlineEdit.initialRuns,
+      inlineEdit.initialText.length,
+      0,
+      inlineEdit.initialText.length,
+      base.bold,
+      base.underline,
+      base.typewriter,
+    );
+    onInlineStyleStateChangeRef.current?.(st);
+  }, [inlineEdit, getItemBaseStyle]);
 
   // Spacebar pan + Paste Screenshot (Ctrl+V) global handlers
   useEffect(() => {
@@ -928,16 +966,30 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     };
   }, [insertImageFiles, onCommitDoc, onSelectionChange, onToolChange]);
 
-  // Wheel Zoom (anchored at cursor) & trackpad pan
-  const handleWheel = useCallback(
-    (e: React.WheelEvent<HTMLCanvasElement>) => {
+  // Non-passive Wheel Zoom across entire canvas stage (canvas + inline editor):
+  // - While editing text: ALWAYS zooms anchored on the active text box (never drifts to cursor!)
+  // - Outside inline editing: Shift+Wheel pans horizontally, Wheel zooms anchored at cursor
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const onWheelNative = (e: WheelEvent) => {
+      if (e.deltaY === 0) return;
       e.preventDefault();
-      const rect = e.currentTarget.getBoundingClientRect();
+      const rect = container.getBoundingClientRect();
       const screenPt = { x: e.clientX - rect.left, y: e.clientY - rect.top };
       const curVp: RenderViewport = { ...vpRef.current, width: sizeRef.current.width, height: sizeRef.current.height };
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+
+      const activeEdit = inlineEditRef.current;
+      if (activeEdit) {
+        const editingItem = docRef.current.items.find((i) => i.id === activeEdit.itemId && !i.deleted);
+        if (editingItem) {
+          updateViewport(computeInlineFocusedZoom(curVp, inlineEditWorldCenter(editingItem), factor));
+          return;
+        }
+      }
 
       if (e.shiftKey && !e.ctrlKey && !e.metaKey) {
-        // Horizontal pan with Shift+Wheel
         updateViewport({
           ...vpRef.current,
           cx: vpRef.current.cx + e.deltaY / vpRef.current.zoom,
@@ -946,14 +998,14 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       }
 
       const beforeWorld = screenToWorld(screenPt, curVp);
-      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
       const nextZoom = Math.max(0.08, Math.min(8.0, vpRef.current.zoom * factor));
       const nextCx = beforeWorld.x - (screenPt.x - curVp.width * 0.5) / nextZoom;
       const nextCy = beforeWorld.y - (screenPt.y - curVp.height * 0.5) / nextZoom;
       updateViewport({ cx: nextCx, cy: nextCy, zoom: nextZoom });
-    },
-    [updateViewport],
-  );
+    };
+    container.addEventListener('wheel', onWheelNative, { passive: false });
+    return () => container.removeEventListener('wheel', onWheelNative);
+  }, [updateViewport]);
 
   const getPointerCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -1075,6 +1127,18 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
           nextSel = new Set([hit.id]);
         }
         onSelectionChange(nextSel);
+
+        const isTextEditable =
+          hit.kind === 'text' ||
+          hit.kind === 'sticky' ||
+          hit.kind === 'callout' ||
+          (hit.kind === 'shape' && ['rect', 'ellipse'].includes(String(hit.data.shape_type ?? 'rect')));
+
+        // Second click of a double-click on text/sticky/shape/callout: do NOT start a move drag
+        if (e.detail >= 2 && isTextEditable && !hit.locked && !e.shiftKey) {
+          interactionRef.current = { type: 'idle' };
+          return;
+        }
 
         const movable = curDoc.items.filter((i) => !i.deleted && nextSel.has(i.id) && !i.locked);
         if (movable.length > 0) {
@@ -1464,7 +1528,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     if (mode.type === 'move') {
       let dx = worldPt.x - mode.startWorld.x;
       let dy = worldPt.y - mode.startWorld.y;
-      if (!mode.moved && Math.hypot(dx, dy) < 2 / curVp.zoom) return;
+      if (!mode.moved && Math.hypot(dx, dy) < 4 / curVp.zoom) return;
 
       let curDoc = docRef.current;
       const activeById = new Map(curDoc.items.filter((i) => !i.deleted).map((i) => [i.id, i]));
@@ -2273,17 +2337,24 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
 
     const tl = worldToScreen({ x: localRect.x, y: localRect.y }, curVp);
     const br = worldToScreen({ x: localRect.x + localRect.w, y: localRect.y + localRect.h }, curVp);
-    const screenFontPx = Math.max(10, Math.round(fontSize * 1.25 * vp.zoom));
+    const worldFontPx = Math.round(fontSize * 1.25);
+    const exactScreenFontPx = Math.max(4, worldFontPx * vp.zoom);
+    const exactLineHeightPx = exactScreenFontPx * 1.35;
+    const fontFamily = typewriter
+      ? TYPEWRITER_FONT_FAMILY
+      : '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif';
+    const fontWeight = bold ? 700 : (weight ?? 400);
+    const fontStyle = italic ? 'italic' : 'normal';
     const fixedWrap = item.kind !== 'text' || Boolean(item.data.fixed_width);
 
     return {
       left: tl.x,
       top: tl.y,
-      width: Math.max(48, br.x - tl.x + (fixedWrap ? 2 : 24)),
-      height: Math.max(28, br.y - tl.y + 10),
-      font: buildCssFont(screenFontPx / 1.25, bold, italic, weight, typewriter),
-      fontSize: `${screenFontPx}px`,
-      lineHeight: `${Math.max(screenFontPx * 1.35, 16)}px`,
+      width: Math.max(24, br.x - tl.x + (fixedWrap ? 1 : 20)),
+      height: Math.max(18, br.y - tl.y + 8),
+      font: `${fontStyle} ${fontWeight} ${exactScreenFontPx}px ${fontFamily}`,
+      fontSize: `${exactScreenFontPx}px`,
+      lineHeight: `${exactLineHeightPx}px`,
       textDecoration: underline ? 'underline' : 'none',
       color,
       textAlign: resolveTextAlign(item),
@@ -2318,7 +2389,6 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         ref={canvasRef}
         className={`board-canvas ${cursorClass}`}
         style={{ width: size.width, height: size.height }}
-        onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
