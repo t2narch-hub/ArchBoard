@@ -155,6 +155,10 @@ class InfiniteCanvasView(QGraphicsView):
         self._qc_target_port: str = ""
         self._qc_hover_item: BaseBoardGraphicsItem | None = None
 
+        # Top-priority view-level resize/rotate handle grab state (never stolen by neighbors)
+        self._active_handle_item: BaseBoardGraphicsItem | None = None
+        self._handle_hover_active: bool = False
+
         # Restore saved viewport center/zoom
         vp = scene.document.viewport
         zoom = float(vp.get("zoom", 1.0))
@@ -538,6 +542,12 @@ class InfiniteCanvasView(QGraphicsView):
                 self.begin_quick_connect(hit_item, hit_port)
                 event.accept()
                 return
+            h_item, h_name = self._find_selected_handle(scene_pt)
+            if h_item is not None and h_name:
+                h_item.begin_handle_drag(h_name, scene_pt)
+                self._active_handle_item = h_item
+                event.accept()
+                return
 
         if event.button() == Qt.MouseButton.LeftButton and self.current_tool != "select":
             scene_pt = self.mapToScene(event.position().toPoint())
@@ -581,6 +591,12 @@ class InfiniteCanvasView(QGraphicsView):
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._tablet_active:
+            event.accept()
+            return
+
+        if self._active_handle_item is not None:
+            scene_pt = self.mapToScene(event.position().toPoint())
+            self._active_handle_item.update_handle_drag(scene_pt, event.modifiers())
             event.accept()
             return
 
@@ -629,11 +645,21 @@ class InfiniteCanvasView(QGraphicsView):
             if self._update_connect_dot_hover(scene_pt):
                 event.accept()
                 return
+            if self._update_handle_hover(scene_pt):
+                event.accept()
+                return
 
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if self._tablet_active:
+            event.accept()
+            return
+
+        if self._active_handle_item is not None:
+            item = self._active_handle_item
+            self._active_handle_item = None
+            item.finish_handle_drag(event.modifiers())
             event.accept()
             return
 
@@ -1609,9 +1635,18 @@ class InfiniteCanvasView(QGraphicsView):
     # ------------------------------------------------------------------
 
     def cancel_active_interactions(self) -> None:
-        """Safely tear down any in-progress inline edit, quick-connect drag, or hover ref."""
+        """Safely tear down any in-progress inline edit, handle drag, quick-connect drag, or hover ref."""
         if self._inline_editor is not None:
             self.commit_inline_shape_edit(cancel=True)
+        if self._active_handle_item is not None:
+            try:
+                self._active_handle_item.finish_handle_drag()
+            except RuntimeError:
+                pass
+            self._active_handle_item = None
+        if self._handle_hover_active:
+            self._handle_hover_active = False
+            self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
         if self._qc_hover_item is not None:
             try:
                 self._qc_hover_item._hovered_connect_port = None
@@ -1642,6 +1677,61 @@ class InfiniteCanvasView(QGraphicsView):
             self._qc_gitem = None
             self._qc_target_item = None
             self._qc_target_port = ""
+
+    def _find_selected_handle(
+        self, scene_pt: QPointF
+    ) -> tuple[BaseBoardGraphicsItem | None, str]:
+        """Top-priority zoom-invariant hit-test for resize/rotate handles on selected items.
+
+        Runs at the view level BEFORE QGraphicsScene dispatch so neighboring or overlapping
+        higher-z unselected items can NEVER steal a scale or rotate click from the selected object.
+        """
+        zoom = max(0.2, self.current_zoom())
+        # Comfortable zoom-invariant hit radius (~11 screen px, at least 7 scene px)
+        hit_r = max(7.0, 11.0 / zoom)
+        best_item: BaseBoardGraphicsItem | None = None
+        best_handle: str = ""
+        best_dist = hit_r + 1.0
+
+        selected = sorted(
+            self.board_scene.selected_board_items(),
+            key=lambda g: g.zValue(),
+            reverse=True,
+        )
+        for gitem in selected:
+            if gitem.model.locked:
+                continue
+            local_pt = gitem.mapFromScene(scene_pt)
+            for name, hrect in gitem._handle_rects().items():
+                c = hrect.center()
+                d = math.hypot(local_pt.x() - c.x(), local_pt.y() - c.y())
+                if d <= hit_r and d < best_dist:
+                    best_dist = d
+                    best_item = gitem
+                    best_handle = name
+        return best_item, best_handle
+
+    def _update_handle_hover(self, scene_pt: QPointF) -> bool:
+        """Show exact resize/rotate cursor whenever hovering a selected item's handle."""
+        h_item, h_name = self._find_selected_handle(scene_pt)
+        if h_item is not None and h_name:
+            self._handle_hover_active = True
+            if h_name == "rot":
+                self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+            elif h_name in ("tl", "br"):
+                self.viewport().setCursor(Qt.CursorShape.SizeFDiagCursor)
+            elif h_name in ("tr", "bl"):
+                self.viewport().setCursor(Qt.CursorShape.SizeBDiagCursor)
+            elif h_name in ("tm", "bm"):
+                self.viewport().setCursor(Qt.CursorShape.SizeVerCursor)
+            elif h_name in ("ml", "mr"):
+                self.viewport().setCursor(Qt.CursorShape.SizeHorCursor)
+            return True
+
+        if self._handle_hover_active:
+            self._handle_hover_active = False
+            self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+        return False
 
     def _find_selected_connect_dot(
         self, scene_pt: QPointF

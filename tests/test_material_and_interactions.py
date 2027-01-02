@@ -1480,3 +1480,117 @@ def test_inline_text_edit_focused_zoom_and_wheel_interception(qapp, tmp_path) ->
     qapp.processEvents()
 
 
+def test_unselected_neighbor_never_steals_selected_scale_handle(qapp, tmp_path) -> None:
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from archboard.canvas.scene import BoardScene
+    from archboard.canvas.view import InfiniteCanvasView
+    from archboard.core.models import BoardDocument, BoardItem
+
+    doc = BoardDocument(name="Handle Precision Test")
+    scene = BoardScene(doc, tmp_path)
+    view = InfiniteCanvasView(scene)
+    view.resize(1200, 800)
+    view.show()
+    qapp.processEvents()
+    view.set_zoom(1.32)
+    view.centerOn(250.0, 260.0)
+
+    # Reproduce exact layout from user screenshot:
+    # top_img selected, bot_img only 25px below with HIGHER z_index (previously its 55px invisible halo stole br clicks!)
+    top_img = BoardItem(
+        id="img_top",
+        kind="image",
+        x=40.0,
+        y=40.0,
+        width=360.0,
+        height=260.0,
+        z_index=1.0,
+        data={"filename": "top.png"},
+    )
+    bot_img = BoardItem(
+        id="img_bot",
+        kind="image",
+        x=40.0,
+        y=325.0,
+        width=360.0,
+        height=260.0,
+        z_index=2.0,
+        data={"filename": "bot.png"},
+    )
+    scene.push_add_command([top_img, bot_img], "Add Stacked Images")
+    g_top = scene.graphics_items["img_top"]
+    g_bot = scene.graphics_items["img_bot"]
+
+    # 1. Unselected bot_img.shape() must NOT extend 25px above its top edge (no phantom 55px halo!)
+    br_scene = QPointF(400.0, 300.0)
+    assert g_bot.shape().contains(g_bot.mapFromScene(br_scene)) is False
+    assert g_bot.shape().contains(g_bot.mapFromScene(QPointF(200.0, 310.0))) is False
+    assert g_bot.shape().contains(g_bot.mapFromScene(QPointF(200.0, 350.0))) is True
+
+    # 2. Select top_img -> clicking & dragging its bottom-right corner scales top_img and NEVER selects bot_img
+    g_top.setSelected(True)
+    vp_br = QPointF(view.mapFromScene(br_scene))
+    vp_drag = QPointF(view.mapFromScene(QPointF(460.0, 345.0)))
+
+    press_ev = QMouseEvent(
+        QEvent.Type.MouseButtonPress,
+        vp_br,
+        vp_br,
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    view.mousePressEvent(press_ev)
+    assert view._active_handle_item is g_top
+    assert g_top.isSelected() is True
+    assert g_bot.isSelected() is False
+
+    move_ev = QMouseEvent(
+        QEvent.Type.MouseMove,
+        vp_drag,
+        vp_drag,
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    view.mouseMoveEvent(move_ev)
+
+    rel_ev = QMouseEvent(
+        QEvent.Type.MouseButtonRelease,
+        vp_drag,
+        vp_drag,
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    view.mouseReleaseEvent(rel_ev)
+    assert view._active_handle_item is None
+    assert g_top.isSelected() is True
+    assert g_bot.isSelected() is False
+    assert g_top.model.width > 410.0
+    assert g_bot.model.width == 360.0
+
+    # 3. Even if a higher-z unselected item physically overlaps top_img's br corner, top_img's handle STILL wins!
+    overlap_img = BoardItem(
+        id="img_over",
+        kind="image",
+        x=g_top.model.x + g_top.model.width - 20.0,
+        y=g_top.model.y + g_top.model.height - 20.0,
+        width=200.0,
+        height=160.0,
+        z_index=5.0,
+        data={"filename": "over.png"},
+    )
+    scene.push_add_command([overlap_img], "Add Overlapping Image")
+    new_br = QPointF(g_top.model.x + g_top.model.width, g_top.model.y + g_top.model.height)
+    hit_item, hit_handle = view._find_selected_handle(new_br)
+    assert hit_item is g_top
+    assert hit_handle == "br"
+
+    view.close()
+    view.deleteLater()
+    qapp.processEvents()
+
+
+

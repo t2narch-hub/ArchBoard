@@ -1020,6 +1020,28 @@ class BaseBoardGraphicsItem(QGraphicsObject):
         margin = max(HANDLE_SIZE + 8.0, ROTATE_OFFSET + HANDLE_SIZE + 8.0, CONNECT_DOT_OFFSET + CONNECT_DOT_RADIUS + 10.0)
         return r.adjusted(-margin, -margin, margin, margin)
 
+    def _view_zoom(self) -> float:
+        views = self.board_scene.views()
+        if views:
+            z = float(views[0].transform().m11())
+            if z > 0:
+                return z
+        return 1.0
+
+    def shape(self) -> QPainterPath:
+        """Exact collision shape: content_rect only when unselected (no phantom 55px halo stealing neighbor clicks!)."""
+        path = QPainterPath()
+        path.addRect(self.content_rect())
+        if self.isSelected() and not self.model.locked:
+            zoom = max(0.2, self._view_zoom())
+            h_pad = max(4.5, 9.0 / zoom)
+            for rect in self._handle_rects().values():
+                path.addRect(rect.adjusted(-h_pad, -h_pad, h_pad, h_pad))
+            c_pad = max(5.0, 10.0 / zoom)
+            for rect in self.connect_dot_rects().values():
+                path.addRect(rect.adjusted(-c_pad, -c_pad, c_pad, c_pad))
+        return path
+
     def _handle_rects(self) -> dict[str, QRectF]:
         r = self.content_rect()
         hs = HANDLE_SIZE
@@ -1061,18 +1083,26 @@ class BaseBoardGraphicsItem(QGraphicsObject):
     def _hit_connect_dot(self, local_pos: QPointF) -> str | None:
         if not self.isSelected() or self.model.locked or self._crop_mode:
             return None
+        pad = max(5.0, 10.0 / max(0.2, self._view_zoom()))
         for port, rect in self.connect_dot_rects().items():
-            if rect.adjusted(-5, -5, 5, 5).contains(local_pos):
+            if rect.adjusted(-pad, -pad, pad, pad).contains(local_pos):
                 return port
         return None
 
     def _hit_handle(self, local_pos: QPointF) -> str | None:
         if not self.isSelected() or self.model.locked:
             return None
+        pad = max(4.5, 9.0 / max(0.2, self._view_zoom()))
+        best_name: str | None = None
+        best_dist = float("inf")
         for name, rect in self._handle_rects().items():
-            if rect.adjusted(-4, -4, 4, 4).contains(local_pos):
-                return name
-        return None
+            if rect.adjusted(-pad, -pad, pad, pad).contains(local_pos):
+                c = rect.center()
+                d = math.hypot(local_pos.x() - c.x(), local_pos.y() - c.y())
+                if d < best_dist:
+                    best_dist = d
+                    best_name = name
+        return best_name
 
     # --- Hyperlink hooks (overridden by text-bearing items) ---
 
@@ -1099,6 +1129,7 @@ class BaseBoardGraphicsItem(QGraphicsObject):
             self.model.y = float(pos.y())
             self.board_scene.update_connectors_for(self.item_id)
         elif change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
+            self.prepareGeometryChange()
             if not bool(value):
                 self._crop_mode = False
                 self._hovered_connect_port = None
@@ -1374,7 +1405,21 @@ class BaseBoardGraphicsItem(QGraphicsObject):
 
         super().mouseMoveEvent(event)
 
+    def begin_handle_drag(self, handle: str, scene_pos: QPointF) -> None:
+        """Start a resize, crop, or rotate drag from `handle` at `scene_pos`."""
+        self._active_handle = handle
+        self._drag_start_scene = QPointF(scene_pos)
+        self._before_snapshot = copy.deepcopy(self.model)
+        self._resize_geometry_only = False
+        if isinstance(self, ShapeGraphicsItem) and self.supports_text():
+            self._resize_start_eff_fs = self._adaptive_font()[0].pointSize()
+        else:
+            self._resize_start_eff_fs = None
+
     def _handle_transform_drag(self, event: QGraphicsSceneMouseEvent) -> None:
+        self.update_handle_drag(event.scenePos(), event.modifiers())
+
+    def update_handle_drag(self, scene_pos: QPointF, modifiers: Qt.KeyboardModifier) -> None:
         snap = self._before_snapshot
         if snap is None:
             return
@@ -1382,16 +1427,16 @@ class BaseBoardGraphicsItem(QGraphicsObject):
 
         if h == "rot":
             center_scene = self.mapToScene(QPointF(snap.width * 0.5, snap.height * 0.5))
-            vec = event.scenePos() - center_scene
+            vec = scene_pos - center_scene
             ang = math.degrees(math.atan2(vec.y(), vec.x())) + 90.0
-            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            if modifiers & Qt.KeyboardModifier.ShiftModifier:
                 ang = round(ang / 15.0) * 15.0
             self.model.rotation = ang % 360.0
             self.sync_from_model()
             return
 
         # Resize or Crop in item-local coordinates
-        delta_scene = event.scenePos() - (self._drag_start_scene or event.scenePos())
+        delta_scene = scene_pos - (self._drag_start_scene or scene_pos)
         rad = math.radians(-snap.rotation)
         dx = delta_scene.x() * math.cos(rad) - delta_scene.y() * math.sin(rad)
         dy = delta_scene.x() * math.sin(rad) + delta_scene.y() * math.cos(rad)
@@ -1434,7 +1479,7 @@ class BaseBoardGraphicsItem(QGraphicsObject):
 
         min_size = 24.0
         new_x, new_y, new_w, new_h = snap.x, snap.y, snap.width, snap.height
-        shift_held = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        shift_held = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
         keep_aspect = (
             self.model.kind in ("image", "pdf_page")
             and h in ("tl", "tr", "bl", "br")
@@ -1464,7 +1509,7 @@ class BaseBoardGraphicsItem(QGraphicsObject):
                     new_x = snap.x + (snap.width - new_w)
 
         # Smart bounding-box alignment snapping while scaling/resizing (hold Alt to disable)
-        alt_free = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+        alt_free = bool(modifiers & Qt.KeyboardModifier.AltModifier)
         if not alt_free and abs(snap.rotation % 360.0) < 0.5:
             active_edges = {c for c in ("l", "r", "t", "b") if c in (h or "")}
             snap_dx, snap_dy, guides = self.board_scene.compute_resize_snap(
@@ -1569,6 +1614,26 @@ class BaseBoardGraphicsItem(QGraphicsObject):
     def _on_resize_finished(self, handle: str) -> None:
         """Hook for subclasses (e.g., ShapeGraphicsItem with manual font size) to refit frame after resize."""
 
+    def finish_handle_drag(self, modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier) -> bool:
+        """Finish active resize/crop/rotate drag, commit Undo command, and clear alignment guides."""
+        self.board_scene.clear_alignment_guides()
+        if self._active_handle is None or self._before_snapshot is None:
+            return False
+        handle = self._active_handle
+        before = self._before_snapshot
+        geom_only = self._resize_geometry_only or bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
+        self._active_handle = None
+        self._before_snapshot = None
+        self._resize_start_eff_fs = None
+        self._resize_geometry_only = False
+        self._drag_start_scene = None
+        if handle not in ("rot", "rotate") and not geom_only:
+            self._on_resize_finished(handle)
+        after = copy.deepcopy(self.model)
+        if before.to_dict() != after.to_dict():
+            self.board_scene.push_modify_command([before], [after], "Transform Item")
+        return True
+
     def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         self.board_scene.clear_alignment_guides()
 
@@ -1578,19 +1643,7 @@ class BaseBoardGraphicsItem(QGraphicsObject):
         self._press_pos_local = None
 
         if self._active_handle is not None and self._before_snapshot is not None:
-            handle = self._active_handle
-            before = self._before_snapshot
-            geom_only = self._resize_geometry_only or bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
-            self._active_handle = None
-            self._before_snapshot = None
-            self._resize_start_eff_fs = None
-            self._resize_geometry_only = False
-            self._drag_start_scene = None
-            if handle not in ("rot", "rotate") and not geom_only:
-                self._on_resize_finished(handle)
-            after = copy.deepcopy(self.model)
-            if before.to_dict() != after.to_dict():
-                self.board_scene.push_modify_command([before], [after], "Transform Item")
+            self.finish_handle_drag(event.modifiers())
             event.accept()
             return
 
@@ -2539,6 +2592,14 @@ class FrameGraphicsItem(BaseBoardGraphicsItem):
     def boundingRect(self) -> QRectF:
         r = super().boundingRect()
         return r.adjusted(0, -34, 0, 0)
+
+    def shape(self) -> QPainterPath:
+        path = super().shape()
+        r = self.content_rect()
+        title = self.model.data.get("title", "Frame")
+        pill_w = max(110.0, min(360.0, len(title) * 9.5 + 32.0))
+        path.addRect(QRectF(r.left(), r.top() - 28.0, pill_w, 24.0))
+        return path
 
     def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
         painter.save()
